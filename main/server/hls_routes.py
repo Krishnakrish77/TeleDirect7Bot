@@ -333,7 +333,8 @@ def _sub_store():
 
 @routes.get(r"/sub/{path:[^/]+}/list.json")
 async def hls_sub_list(request: web.Request) -> web.Response:
-    """Returns the available text-based subtitle tracks for a media file."""
+    """Returns the available subtitle tracks: text-based (WebVTT), external
+    sidecars, and image-based PGS (raw .sup for client-side rendering)."""
     try:
         secure_hash, message_id = _parse_path(request.match_info["path"])
         await _resolve(message_id, secure_hash)
@@ -344,6 +345,9 @@ async def hls_sub_list(request: web.Request) -> web.Response:
         raise web.HTTPNotFound(text=e.message)
 
     probe = await hls.probe(message_id, hls.internal_stream_url(secure_hash, message_id))
+    # Text codecs get WebVTT URLs; image-based (PGS) streams are appended
+    # below as .sup entries for the client-side canvas renderer — a .vtt URL
+    # for them would 404 in the extract path.
     tracks = [
         {
             "id": str(s.index),
@@ -354,6 +358,7 @@ async def hls_sub_list(request: web.Request) -> web.Response:
             "kind": "embedded",
         }
         for s in probe.subtitles
+        if not s.image_based
     ]
 
     item = media_index.get_item(message_id)
@@ -366,6 +371,17 @@ async def hls_sub_list(request: web.Request) -> web.Response:
                 "label": s.label or (s.language.upper() if s.language else "External"),
                 "codec": "",
                 "kind": "external",
+            })
+
+    for s in probe.subtitles:
+        if s.image_based:
+            tracks.append({
+                "id": f"pgs-{s.index}",
+                "url": f"/sub/{secure_hash}{message_id}/pgs-{s.index}.sup",
+                "language": s.language,
+                "label": s.label or (s.language.upper() if s.language else f"Track {s.index + 1}"),
+                "codec": s.codec,
+                "kind": "pgs",
             })
 
     return web.json_response(
@@ -432,6 +448,110 @@ async def hls_sub_external_vtt(request: web.Request) -> web.Response:
         body=data,
         content_type="text/vtt",
         charset="utf-8",
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "Access-Control-Allow-Origin": "*",
+            "Content-Length": str(len(data)),
+        },
+    )
+
+
+_PGS_WAIT_BUDGET = 15  # mirrors _VTT_WAIT_BUDGET: poll-friendly retry, extraction continues detached
+# Mongo L2 caps persisted blobs at 15 MB; PGS tracks commonly exceed that.
+# Cache in L1 always, persist only when small enough.
+_PGS_L2_MAX_BYTES = 15 * 1024 * 1024
+
+
+async def _extract_pgs_cached(cache_key, secure_hash: str, message_id: int, track: int):
+    """Return a PGS track as raw .sup bytes from L2 (Mongo) or by demuxing.
+
+    Same lifecycle as _extract_vtt_cached: detached execution, L1 TTL cache,
+    best-effort Mongo persistence so the full-file demux is paid once ever.
+    """
+    store = _sub_store()
+    store_key = _sub_store_key(message_id, track)
+
+    if store is not None:
+        try:
+            persisted = await store.get_subtitle(store_key)
+        except Exception:
+            persisted = None
+        if persisted:
+            _vtt_cache_set(cache_key, persisted)
+            return persisted
+
+    src = hls.internal_stream_url(secure_hash, message_id)
+    probe = await hls.probe(message_id, src)
+    track_info = next(
+        (s for s in probe.subtitles if s.image_based and s.index == track), None,
+    )
+    if track_info is None:
+        return None
+    item = media_index.get_item(message_id)
+    file_size = int(getattr(item, "file_size", 0) or 0) if item is not None else 0
+    data = await hls.extract_pgs_sup(src, track, file_size)
+    if not data:
+        return None
+    _vtt_cache_set(cache_key, data)
+    if store is not None and len(data) <= _PGS_L2_MAX_BYTES:
+        try:
+            await store.set_subtitle(store_key, data)
+        except Exception:
+            logging.exception("hls: PGS L2 persist failed for %s", store_key)
+    return data
+
+
+@routes.get(r"/sub/{path:[^/]+}/pgs-{track:\d+}.sup")
+async def hls_sub_pgs_sup(request: web.Request) -> web.Response:
+    """Serve an embedded image-based subtitle track as a raw .sup stream.
+
+    The client (libpgs canvas renderer) parses and draws the presentation
+    graphics itself; no server-side rendering or transcode is involved. The
+    demux reads the whole file sequentially, so big tracks return 503 with
+    Retry-After while the detached extraction continues (same contract as
+    the VTT route).
+    """
+    try:
+        secure_hash, message_id = _parse_path(request.match_info["path"])
+        await _resolve(message_id, secure_hash)
+    except InvalidHash as e:
+        raise web.HTTPForbidden(text=e.message)
+    except FIleNotFound as e:
+        await _handle_missing(message_id)
+        raise web.HTTPNotFound(text=e.message)
+
+    track = int(request.match_info["track"])
+    cache_key = (message_id, f"pgs-{track}")
+
+    entry = _vtt_cache.get(cache_key)
+    if entry and (time.monotonic() - entry[0]) < _VTT_CACHE_TTL:
+        data = entry[1]
+    else:
+        task = _vtt_tasks.get(cache_key)
+        if task is None or task.done():
+            task = asyncio.ensure_future(
+                _extract_pgs_cached(cache_key, secure_hash, message_id, track)
+            )
+            _vtt_tasks[cache_key] = task
+
+            def _cleanup(t: "asyncio.Task", key=cache_key) -> None:
+                _vtt_tasks.pop(key, None)
+                if not t.cancelled():
+                    t.exception()
+            task.add_done_callback(_cleanup)
+        try:
+            data = await asyncio.wait_for(asyncio.shield(task), timeout=_PGS_WAIT_BUDGET)
+        except asyncio.TimeoutError:
+            raise web.HTTPServiceUnavailable(
+                text="subtitle still extracting; retry shortly",
+                headers={"Retry-After": "5", "Access-Control-Allow-Origin": "*"},
+            )
+        if not data:
+            raise web.HTTPNotFound(text="subtitle track not found or extraction failed")
+
+    return web.Response(
+        body=data,
+        content_type="application/octet-stream",
         headers={
             "Cache-Control": "public, max-age=3600",
             "Access-Control-Allow-Origin": "*",

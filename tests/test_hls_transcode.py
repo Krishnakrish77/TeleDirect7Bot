@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -174,6 +175,54 @@ class HlsTranscodeTest(unittest.TestCase):
             self.assertEqual(args[i + 1], "0:a:0?")
         finally:
             session.cleanup_disk()
+
+
+class PgsProbeParsingTest(unittest.TestCase):
+    """Image-based (PGS) subtitle streams stay visible to the player: they
+    are demuxed raw for client-side canvas rendering instead of being
+    dropped like the pre-PGS-support behavior."""
+
+    FFPROBE_JSON = {
+        "streams": [
+            {"index": 0, "codec_type": "video", "codec_name": "hevc", "pix_fmt": "yuv420p10le"},
+            {"index": 1, "codec_type": "audio", "codec_name": "aac",
+             "tags": {"language": "eng"}},
+            {"index": 2, "codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle",
+             "tags": {"language": "eng"}},
+            {"index": 3, "codec_type": "subtitle", "codec_name": "subrip",
+             "tags": {"language": "spa"}},
+        ],
+        "format": {"duration": "3600"},
+    }
+
+    def test_pgs_streams_kept_and_flagged_image_based(self):
+        from main.utils import hls as hls_module
+
+        async def _fake_communicate():
+            return (json.dumps(self.FFPROBE_JSON).encode(), b"")
+
+        class _FakeProc:
+            returncode = 0
+
+            async def communicate(self):
+                return await _fake_communicate()
+
+        async def _fake_exec(*args, **kwargs):
+            return _FakeProc()
+
+        async def _run():
+            with patch.object(hls_module.asyncio, "create_subprocess_exec", _fake_exec):
+                return await hls_module._run_ffprobe("http://127.0.0.1/x")
+
+        import asyncio
+        result = asyncio.run(_run())
+
+        by_lang = {s.language: s for s in result.subtitles}
+        self.assertIn("en", by_lang)
+        self.assertIn("es", by_lang)
+        self.assertTrue(by_lang["en"].image_based)
+        self.assertEqual(by_lang["en"].codec, "hdmv_pgs_subtitle")
+        self.assertFalse(by_lang["es"].image_based)
 
 
 if __name__ == "__main__":

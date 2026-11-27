@@ -66,8 +66,10 @@ MAX_CONCURRENT_SEGMENTS = int(os.environ.get("HLS_MAX_CONCURRENT", "2"))
 BROWSER_AUDIO_OK = {"aac", "mp3", "mp2"}
 
 # Text-based subtitle codecs we can transcode to WebVTT. Image-based ones
-# (hdmv_pgs_subtitle, dvd_subtitle, dvb_subtitle) would require OCR — skip.
+# (hdmv_pgs_subtitle, dvd_subtitle, dvb_subtitle) can't convert to text —
+# they're demuxed raw (.sup) and rendered client-side on a canvas.
 SUB_TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+SUB_IMAGE_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"}
 
 # Map ISO 639-2 codes (what ffprobe gives) to ISO 639-1 (what HTML expects).
 _LANG_3_TO_2 = {
@@ -107,6 +109,7 @@ class SubtitleTrack:
     codec: str
     language: str       # ISO 639-1, may be ""
     label: str          # human-readable, e.g. "English"
+    image_based: bool = False  # PGS/DVB — served as raw .sup for client-side canvas rendering
 
 
 @dataclass(frozen=True)
@@ -393,15 +396,19 @@ async def _run_ffprobe(source_url: str) -> ProbeResult:
             ))
             audio_index += 1
         elif ctype == "subtitle":
-            if cname in SUB_TEXT_CODECS:
-                tags = stream.get("tags", {}) or {}
-                lang = _normalise_lang(tags.get("language"))
-                title = (tags.get("title") or "").strip() or None
+            text_based = cname in SUB_TEXT_CODECS
+            tags = stream.get("tags", {}) or {}
+            lang = _normalise_lang(tags.get("language"))
+            title = (tags.get("title") or "").strip() or None
+            # Text codecs become WebVTT; image codecs (PGS/DVB) are kept so
+            # the player can render them client-side from a raw .sup demux.
+            if text_based or cname in SUB_IMAGE_CODECS:
                 subtitle_tracks.append(SubtitleTrack(
                     index=sub_index,
                     codec=cname or "",
                     language=lang,
                     label=_label_for(lang, title, sub_index),
+                    image_based=not text_based,
                 ))
             sub_index += 1
 
@@ -579,6 +586,59 @@ async def extract_subtitle_vtt(
         )
         return None
     return stdout
+
+
+def extract_pgs_sup(
+    source_url: str, track_index: int, file_size: int = 0
+) -> "asyncio.Task[Optional[bytes]]":
+    """Demux an embedded PGS track to raw .sup bytes (container-level copy).
+
+    Unlike text tracks, PGS can't convert to WebVTT — browsers render it
+    client-side from the raw presentation-graphic segments (same delivery
+    shape Jellyfin-web uses with libpgs). The demux is a full sequential
+    file read, so the timeout scales with file size like subtitle_extract
+    above.
+    """
+    timeout = subtitle_extract_timeout(file_size)
+    args = [
+        "ffmpeg",
+        "-hide_banner", "-loglevel", "error",
+        "-i", source_url,
+        "-map", f"0:s:{track_index}",
+        "-c", "copy",
+        "-f", "sup",
+        "pipe:1",
+    ]
+
+    async def _run() -> Optional[bytes]:
+        global _ffmpeg_available
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+        except FileNotFoundError:
+            _ffmpeg_available = False
+            return None
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            await _finish_subprocess(proc)
+            logging.warning(
+                "ffmpeg PGS demux timed out after %.0fs (track=%d)", timeout, track_index,
+            )
+            return None
+        except asyncio.CancelledError:
+            await _finish_subprocess(proc)
+            raise
+        if proc.returncode != 0 or not stdout:
+            logging.warning(
+                "ffmpeg PGS demux failed (track=%d, code=%s): %s",
+                track_index, proc.returncode, stderr.decode(errors="replace")[:400],
+            )
+            return None
+        return stdout
+
+    return asyncio.ensure_future(_run())
 
 
 def build_playlist(probe_result: ProbeResult, segment_url_template: str) -> str:

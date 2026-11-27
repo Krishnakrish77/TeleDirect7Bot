@@ -8,6 +8,7 @@ import { LyricsFlipCard, LyricsPanel } from './lyrics';
 import { RatingControls } from './rating';
 import { AudioPlaybackIssue, AudioSettingsControls, AudioSettingsDisclosure, useCompactAudioLayout } from './audioPlayer';
 import { attachHls, enablePauseBuffering, hlsUrl } from '../media/hls';
+import { attachPgs, isPgsTrack } from '../media/pgs';
 import { revokeSubtitleTrack, subtitleFileToTrack, subtitleTextToTrack } from '../media/subtitles';
 import { buildVlcHref } from '../media/vlc';
 import { isLocallyWatched, markLocallyWatched } from '../utils/localWatched';
@@ -1068,7 +1069,45 @@ function VideoWatchPage({
     return () => controller.abort();
   }, [hasHls, video.audioTrackBase, video.subtitleBase]);
 
+  // PGS (image-based) tracks can't ride a <track> element — the browser has
+  // no WebVTT equivalent. libpgs renders the .sup onto its own canvas over
+  // the video, synced off the element's timeupdate, so it works in direct
+  // and HLS mode alike.
+  const pgsTrackActive = isPgsTrack(activeSubtitle);
   useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !pgsTrackActive || !activeSubtitle) return undefined;
+    let disposed = false;
+    let instance: { dispose: () => void } | null = null;
+    setSubtitleLoadStatus('Preparing captions…');
+    attachPgs(el, activeSubtitle)
+      .then((renderer) => {
+        if (disposed) {
+          renderer?.dispose();
+          return;
+        }
+        instance = renderer;
+        if (!renderer) {
+          setSubtitleLoadStatus('Image subtitles are not supported in this browser.');
+          return;
+        }
+        return renderer.ready.then(() => {
+          if (!disposed) setSubtitleLoadStatus('');
+        });
+      })
+      .catch(() => {
+        if (!disposed) setSubtitleLoadStatus('Captions could not load.');
+      });
+    return () => {
+      disposed = true;
+      instance?.dispose();
+    };
+  }, [activeSubtitle, pgsTrackActive]);
+
+  useEffect(() => {
+    // PGS tracks resolve through the libpgs canvas renderer above, not the
+    // blob-URL <track> flow.
+    if (pgsTrackActive) return undefined;
     if (!activeSubtitle) {
       setResolvedSubtitle(null);
       setSubtitleLoadStatus('');
@@ -1120,7 +1159,7 @@ function VideoWatchPage({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [activeSubtitle]);
+  }, [activeSubtitle, pgsTrackActive]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -2176,7 +2215,7 @@ function VideoWatchPage({
           playsInline
           preload="metadata"
         >
-          {playableSubtitle && (
+          {playableSubtitle && !isPgsTrack(playableSubtitle) && (
             <track
               key={playableSubtitle.id}
               id={playableSubtitle.id}
@@ -2438,7 +2477,7 @@ function VideoWatchPage({
               <select value={activeSub} onChange={(event) => setActiveSub(event.currentTarget.value)} disabled={!allSubtitles.length} aria-label="Captions">
                 <option value="">Off</option>
                 {allSubtitles.map((track) => (
-                  <option key={track.id} value={track.id}>{track.label || track.language || track.id}</option>
+                  <option key={track.id} value={track.id}>{track.label || track.language || track.id}{isPgsTrack(track) ? ' (image)' : ''}</option>
                 ))}
               </select>
             </label>
