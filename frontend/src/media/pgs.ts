@@ -20,23 +20,19 @@ type PgsConstructor = new (options: PgsRendererOptions) => PgsRendererInstance;
 let libpgsPromise: Promise<{ Ctor: PgsConstructor; workerUrl: string } | null> | null = null;
 
 async function resolveWorkerUrl(): Promise<string | null> {
-  // Vite's ?url import emits an ES-module shim ("export {url as default}"),
-  // but libpgs constructs a CLASSIC Worker — handing it the shim URL throws
-  // "SyntaxError: Unexpected token 'export'" inside importScripts and the
-  // renderer never starts. Fetch the shim, take the real chunk URL it
-  // re-exports, fetch that script's bytes, and build a blob: URL — a blob
+  // libpgs constructs a CLASSIC Worker, but Vite's ?url asset is served as an
+  // ES module in the deployed bundle — handed straight to new Worker() it
+  // throws "Unexpected token 'export'" and the renderer never starts. Fetch
+  // the ?url target's bytes and serve them from a blob: URL instead; a blob
   // worker is always classic, so the IIFE bundle runs as libpgs expects.
+  // (Production emits the real worker chunk as the ?url default — no
+  // indirection to unwrap, despite what the dev-time shim suggests.)
   try {
-    // Dynamic import is load-bearing here (not laziness): the shim's ?url
-    // default only resolves to a content-hashed asset URL through Vite's
-    // import-analysis pipeline; a static import would inline the 1-line
-    // shim module itself instead of its URL string.
-    const shimUrl = (await import('libpgs/dist/libpgs.worker.js?url')).default;
-    const shim = await fetch(shimUrl, { cache: 'force-cache' }).then((r) => r.text());
-    const match = shim.match(/"([^"]+\.js)"/);
-    const realUrl = match?.[1];
-    if (!realUrl) throw new Error(`unexpected worker shim: ${shim.slice(0, 80)}`);
-    const source = await fetch(realUrl, { cache: 'force-cache' }).then((r) => r.text());
+    // Dynamic import is required here (style-rule exception): Vite's ?url
+    // suffix is only honored on `import()` calls — a static import would
+    // inline the worker module itself instead of resolving to its asset URL.
+    const workerAssetUrl = (await import('libpgs/dist/libpgs.worker.js?url')).default;
+    const source = await fetch(workerAssetUrl, { cache: 'force-cache' }).then((r) => r.text());
     return URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
   } catch (err) {
     console.error('libpgs worker failed to load', err);
