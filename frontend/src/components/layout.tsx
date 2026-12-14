@@ -2,7 +2,7 @@ import { FormEvent, KeyboardEvent, RefObject, useEffect, useRef, useState, type 
 import { signInTelegram } from '../api';
 import { useSuggestions } from '../hooks/data';
 import { localAppHref } from '../navigation';
-import { BookOpenIcon, BookmarkIcon, BroadcastIcon, ChartIcon, ChevronDownIcon, ChevronUpIcon, FilmIcon, HeartIcon, HomeIcon, ListIcon, ListPlusIcon, LogOutIcon, MusicIcon, PhotosIcon, PlayIcon, SearchIcon, ShieldIcon, TvIcon, UserIcon, XIcon } from '../icons';
+import { BookOpenIcon, BookmarkIcon, BroadcastIcon, ChartIcon, ChevronDownIcon, ChevronUpIcon, FilmIcon, HeartIcon, HomeIcon, ListIcon, ListPlusIcon, LogOutIcon, MusicIcon, PhotosIcon, PlayIcon, SearchIcon, SettingsIcon, ShieldIcon, TvIcon, UserIcon, XIcon } from '../icons';
 import type { MeResponse, Suggestion, TelegramAuthUser, User, ViewValue } from '../types';
 import { tmdbImageUrl } from '../utils/tmdb';
 import { Button } from './ui/button';
@@ -276,6 +276,12 @@ export function Header({
                 <a href="/stats">
                   <ChartIcon />
                   <span>Stats</span>
+                </a>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <a href="/settings">
+                  <SettingsIcon />
+                  <span>Settings</span>
                 </a>
               </DropdownMenuItem>
               <DropdownMenuSeparator className="account-menu-divider" />

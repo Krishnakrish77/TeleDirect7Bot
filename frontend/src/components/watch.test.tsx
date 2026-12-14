@@ -4,6 +4,7 @@ import { attachUserSubtitle, deleteContinueEntry, fetchAudioTracks, fetchContinu
 import type { AudioPlayerHandle, PlayerState } from '../hooks/audio';
 import type { AudioTrackOption, SubtitleTrack, WatchTrack, WatchVideo } from '../types';
 import { resetHlsLibrary } from '../media/hls';
+import { resetSettingsCacheForTests } from '../utils/settings';
 import { STILL_WATCHING_TIMEOUT_MS, WatchPage } from './watch';
 
 vi.mock('../api', () => ({
@@ -254,6 +255,7 @@ function installMediaSession() {
 
 beforeEach(() => {
   localStorage.clear();
+  resetSettingsCacheForTests();
   fetchSubtitlesMock.mockResolvedValue([]);
   fetchAudioTracksMock.mockResolvedValue([]);
   fetchContinueMapMock.mockResolvedValue({});
@@ -422,7 +424,7 @@ describe('WatchPage video player', () => {
   });
 
   it('persists the autoplay-next preference from the player menu', async () => {
-    localStorage.setItem('td:videoAutoplay', '0');
+    localStorage.setItem('td:settings', JSON.stringify({ autoplayNext: false }));
     renderWatchPage();
 
     await screen.findByRole('heading', { name: 'Pilot' });
@@ -434,7 +436,7 @@ describe('WatchPage video player', () => {
 
     fireEvent.click(autoplayToggle);
 
-    await waitFor(() => expect(localStorage.getItem('td:videoAutoplay')).toBe('1'));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('td:settings') || '{}').autoplayNext).toBe(true));
     expect(screen.getByRole('menuitemcheckbox', { name: /Autoplay next/i }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByRole('menuitemcheckbox', { name: /Autoplay next/i }).textContent).toContain('On');
   });
@@ -496,7 +498,7 @@ describe('WatchPage video player', () => {
 
     fireEvent.click(within(panel).getByRole('checkbox', { name: 'Autoplay' }));
 
-    await waitFor(() => expect(localStorage.getItem('td:videoAutoplay')).toBe('0'));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('td:settings') || '{}').autoplayNext).toBe(false));
     expect(within(panel).getByText('Up next')).toBeTruthy();
     expect(within(panel).getByRole('timer', { name: 'Autoplay paused' })).toBeTruthy();
 
@@ -1325,13 +1327,75 @@ describe('WatchPage video player', () => {
     await act(async () => {});
 
     fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(video.currentTime).toBe(10);
+    expect(video.currentTime).toBe(5);
 
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(video.currentTime).toBe(0);
 
+    fireEvent.keyDown(window, { key: 'l' });
+    expect(video.currentTime).toBe(10);
+
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(video.currentTime).toBe(0);
+
     fireEvent.keyDown(window, { key: 'm' });
     await waitFor(() => expect(video.muted).toBe(true));
+  });
+
+  it('auto-skips the intro when the setting is on, with a toast', async () => {
+    const view = renderWatchPage(makeVideo({ introStart: 5, introEnd: 35 }));
+    await screen.findByRole('heading', { name: 'Pilot' });
+    const video = view.container.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    await act(async () => {});
+
+    fireEvent.play(video);
+    await act(async () => {});
+    video.currentTime = 6;
+    fireEvent.timeUpdate(video);
+    await act(async () => {});
+
+    expect(video.currentTime).toBe(35);
+    expect(screen.getByText('Skipped the intro')).toBeTruthy();
+  });
+
+  it('leaves the playhead alone when auto-skip is off, but keeps the button', async () => {
+    localStorage.setItem('td:settings', JSON.stringify({ autoSkipIntro: false }));
+    resetSettingsCacheForTests();
+    const view = renderWatchPage(makeVideo({ introStart: 5, introEnd: 35 }));
+    await screen.findByRole('heading', { name: 'Pilot' });
+    const video = view.container.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    await act(async () => {});
+
+    fireEvent.play(video);
+    await act(async () => {});
+    video.currentTime = 6;
+    fireEvent.timeUpdate(video);
+    await act(async () => {});
+
+    expect(video.currentTime).toBe(6);
+    expect(screen.getByRole('button', { name: /Skip intro/i })).toBeTruthy();
+  });
+
+  it('auto-skips the recap exactly once per episode', async () => {
+    const view = renderWatchPage(makeVideo({ recapStart: 10, recapEnd: 40 }));
+    await screen.findByRole('heading', { name: 'Pilot' });
+    const video = view.container.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(video, 'paused', { configurable: true, value: false });
+    await act(async () => {});
+
+    fireEvent.play(video);
+    video.currentTime = 11;
+    fireEvent.timeUpdate(video);
+    await act(async () => {});
+    expect(video.currentTime).toBe(40);
+
+    // Back inside the recap (user scrubbed): must not yank a second time.
+    video.currentTime = 12;
+    fireEvent.timeUpdate(video);
+    await act(async () => {});
+    expect(video.currentTime).toBe(12);
   });
 
   it('applies playback speed changes from the video controls', async () => {

@@ -77,7 +77,7 @@ function normalizeAppHref(href: string): string {
 
 function isReactAppPath(pathname: string): boolean {
   return pathname === '/' || pathname === '/app' || pathname.startsWith('/app/') ||
-    /^(?:\/(?:filters|books|watchlist|requests|liked-songs|playlists|playlist|live-tv|photos|stats|admin|play|movie|series|album|artist|person))(?:\/|$)/.test(pathname);
+    /^(?:\/(?:filters|books|watchlist|requests|liked-songs|playlists|playlist|live-tv|photos|stats|settings|admin|play|movie|series|album|artist|person))(?:\/|$)/.test(pathname);
 }
 
 export function useAppNavigation() {
@@ -127,6 +127,7 @@ export type AppRoute =
   | { kind: 'playlist'; playlistId: string }
   | { kind: 'live-tv' }
   | { kind: 'stats' }
+  | { kind: 'settings' }
   | { kind: 'admin' }
   | { kind: 'admin-iptv' }
   | { kind: 'admin-dashboard' }
@@ -149,6 +150,7 @@ export function parseRoute(pathname: string): AppRoute {
   if (canonicalPath === '/live-tv') return { kind: 'live-tv' };
   if (canonicalPath === '/photos') return { kind: 'photos' };
   if (canonicalPath === '/stats') return { kind: 'stats' };
+  if (canonicalPath === '/settings') return { kind: 'settings' };
   if (canonicalPath === '/admin/dashboard') return { kind: 'admin-dashboard' };
   if (canonicalPath === '/admin/trending') return { kind: 'admin-trending' };
   if (canonicalPath === '/admin/requests') return { kind: 'admin-requests' };

@@ -267,6 +267,29 @@ describe('HeroStage', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Second feature' }));
     expect(screen.getByRole('tab', { name: 'Second feature' }).getAttribute('aria-selected')).toBe('true');
   });
+
+  it('long titles wrap inside the clamp instead of overflowing the stage', () => {
+    // Regression: a 3-line title rendered past the fixed stage height and
+    // line-clamp sliced the last line mid-glyph. jsdom computes no layout,
+    // so the visual fix itself (styles.css @container rule stepping the
+    // type down) is verified in the browser; here assert the DOM contract
+    // the fix relies on: the title renders fully and stays a single block
+    // the clamp can bound.
+    const heroes: HeroItem[] = [{
+      ...card(),
+      itemId: 'hero:long',
+      title: 'Shang-Chi and the Legend of the Ten Rings',
+      eyebrow: 'Movie',
+      meta: ['2021'],
+      detailsHref: '/app/movie/shang-chi',
+      playHref: '/app/watch/shang-chi',
+    }];
+    render(<HeroStage heroes={heroes} />);
+
+    const h1 = screen.getByRole('heading', { level: 1 });
+    expect(h1.textContent).toBe('Shang-Chi and the Legend of the Ten Rings');
+    expect(h1.dir).toBe('auto');
+  });
 });
 
 describe('ContinueWatching', () => {

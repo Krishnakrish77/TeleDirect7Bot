@@ -13,6 +13,7 @@ import { revokeSubtitleTrack, subtitleFileToTrack, subtitleTextToTrack } from '.
 import { buildVlcHref } from '../media/vlc';
 import { isLocallyWatched, markLocallyWatched } from '../utils/localWatched';
 import { isContinueSuppressed } from '../utils/continueWatching';
+import { updateSetting, useSettings } from '../utils/settings';
 import { getDeviceId } from '../utils/device';
 import { uniqueMetadataParts } from '../utils/metadata';
 import { playbackOptionInfo } from '../utils/playbackOptions';
@@ -885,13 +886,11 @@ function VideoWatchPage({
   const pendingServerResumeRef = useRef(false);
   const pendingResumeMaxPositionRef = useRef(0);
   const continueSessionStartedRef = useRef(Date.now());
-  const [autoplayNext, setAutoplayNext] = useState(() => {
-    try {
-      return localStorage.getItem('td:videoAutoplay') !== '0';
-    } catch (_) {
-      return true;
-    }
-  });
+  const settings = useSettings();
+  const autoplayNext = settings.autoplayNext;
+  const setAutoplayNext = useCallback((value: boolean | ((enabled: boolean) => boolean)) => {
+    updateSetting('autoplayNext', typeof value === 'function' ? value(settings.autoplayNext) : value);
+  }, [settings.autoplayNext]);
   const gestureRef = useRef({
     x: 0,
     y: 0,
@@ -1237,14 +1236,6 @@ function VideoWatchPage({
       hlsRef.current = null;
     };
   }, [hasHls, playbackAttempt, showToast, sourceMode, sourceSrc, video.directSrc, video.knownUnplayable]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('td:videoAutoplay', autoplayNext ? '1' : '0');
-    } catch (_) {
-      // Local preference only.
-    }
-  }, [autoplayNext]);
 
   useEffect(() => () => {
     // Cancel a pending toast so its setToast can't fire into a dead component.
@@ -1767,6 +1758,28 @@ function VideoWatchPage({
     showToast(delta > 0 ? '+10s' : '-10s');
   }, [currentTime, seekVideo, showToast]);
 
+  // Auto-skip fires once per segment as the playhead crosses its start; the
+  // manual buttons stay visible either way (auto-skip removes the wait, not
+  // the control). Sits below seekVideo/showToast (TDZ).
+  const autoSkipRef = useRef({ intro: false, recap: false });
+  useEffect(() => {
+    autoSkipRef.current = { intro: false, recap: false };
+  }, [video.key]);
+  useEffect(() => {
+    if (!settings.autoSkipIntro || !playing) return;
+    if (hasIntro && !autoSkipRef.current.intro && currentTime >= video.introStart && currentTime < video.introEnd - 0.25) {
+      autoSkipRef.current.intro = true;
+      seekVideo(video.introEnd);
+      showToast('Skipped the intro');
+      return;
+    }
+    if (hasRecap && !autoSkipRef.current.recap && currentTime >= video.recapStart && currentTime < video.recapEnd - 0.25) {
+      autoSkipRef.current.recap = true;
+      seekVideo(video.recapEnd);
+      showToast('Skipped the recap');
+    }
+  }, [currentTime, hasIntro, hasRecap, playing, seekVideo, settings.autoSkipIntro, showToast, video.introEnd, video.introStart, video.key, video.recapEnd, video.recapStart]);
+
   // Live refs for the MediaSession effect: its handlers close over volatile
   // callbacks (seekVideoBy depends on currentTime), so registering with the
   // callbacks as deps re-registered every handler on each second-tick —
@@ -2037,15 +2050,25 @@ function VideoWatchPage({
         return;
       }
       noteStillWatchingActivity();
+      if (!settings.keyboardShortcuts) return;
       if (event.key === ' ' || event.key.toLowerCase() === 'k') {
         event.preventDefault();
         toggleVideo();
       } else if (event.key === 'ArrowLeft') {
         event.preventDefault();
-        seekVideoBy(-10);
+        seekVideoBy(-5);
       } else if (event.key === 'ArrowRight') {
         event.preventDefault();
+        seekVideoBy(5);
+      } else if (event.key.toLowerCase() === 'j') {
+        event.preventDefault();
+        seekVideoBy(-10);
+      } else if (event.key.toLowerCase() === 'l') {
+        event.preventDefault();
         seekVideoBy(10);
+      } else if (event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        toggleCaptions();
       } else if (event.key.toLowerCase() === 'm') {
         event.preventDefault();
         setMuted((isMuted) => !isMuted);
@@ -2056,7 +2079,7 @@ function VideoWatchPage({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [noteStillWatchingActivity, pauseVideo, playNextEpisode, playVideo, seekVideo, seekVideoBy, toggleFullscreen, toggleVideo]);
+  }, [noteStillWatchingActivity, pauseVideo, playNextEpisode, playVideo, seekVideo, seekVideoBy, settings.keyboardShortcuts, toggleCaptions, toggleFullscreen, toggleVideo]);
 
   useEffect(() => () => {
     if (clickTimerRef.current !== null) window.clearTimeout(clickTimerRef.current);
@@ -2529,6 +2552,12 @@ function VideoWatchPage({
                 aria-label="Video volume"
               />
             </label>
+            {settings.keyboardShortcuts && (
+              <div className="video-menu-shortcuts" role="group" aria-label="Keyboard shortcuts">
+                <span>Shortcuts</span>
+                <kbd>Space</kbd> play · <kbd>J</kbd>/<kbd>L</kbd> ±10s · <kbd>←</kbd>/<kbd>→</kbd> ±5s · <kbd>M</kbd> mute · <kbd>F</kbd> fullscreen · <kbd>C</kbd> captions
+              </div>
+            )}
             <Button type="button" variant="ghost" size="sm" className="video-menu-row" role="menuitem" onClick={() => subInputRef.current?.click()}>
               <span>Load subtitles</span>
               <strong>SRT/VTT</strong>

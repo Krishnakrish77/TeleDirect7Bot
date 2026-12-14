@@ -5,6 +5,7 @@ import { syncContinueWatching } from './utils/continueWatching';
 import { appUrl, parseRoute, useAppNavigation, useHubParams } from './navigation';
 import { useAudioPlayer } from './hooks/audio';
 import { useArtColor } from './hooks/artColor';
+import { useSettings } from './utils/settings';
 import { useAdmin, useAdminIptv, useDetail, useHub, useLikedSongs, useLiveTv, useMe, usePlaylistDetail, usePlaylists, useStats, useWatchlist, useWatchlistItems } from './hooks/data';
 import { Header, PrimaryNav, ScrollToTop, SignInModal } from './components/layout';
 import { FilterBar, FilterPage } from './components/filters';
@@ -12,6 +13,7 @@ import { HeroStage, ContinueWatching, RecommendationTeaser, ShelfRow, GridView, 
 import { MiniPlayer, NowPlayingSheet } from './components/audioPlayer';
 import { LoadingRows, ErrorPanel } from './components/common';
 import { QueueDrawer } from './components/queueDrawer';
+import { AmbientMode } from './components/ambientMode';
 import { InstallPrompt } from './components/installPrompt';
 import { AiRecFab } from './components/aiRecFab';
 import { RequestTitleDialog } from './components/requestTitleDialog';
@@ -29,6 +31,7 @@ const loadLikedSongsPage = () => import('./components/likedSongsPage');
 const loadAddToPlaylistSheet = () => import('./components/addToPlaylistSheet');
 const loadPlaylistsPage = () => import('./components/playlistsPage');
 const loadStatsPage = () => import('./components/statsPage');
+const loadSettingsPage = () => import('./components/settingsPage');
 const loadAdminPage = () => import('./components/adminPage');
 const loadAdminDashboard = () => import('./components/adminDashboard');
 const loadAdminTrendingGaps = () => import('./components/adminTrendingGaps');
@@ -47,6 +50,7 @@ const AddToPlaylistSheet = lazy(() => loadAddToPlaylistSheet().then((module) => 
 const PlaylistDetailPage = lazy(() => loadPlaylistsPage().then((module) => ({ default: module.PlaylistDetailPage })));
 const PlaylistsPage = lazy(() => loadPlaylistsPage().then((module) => ({ default: module.PlaylistsPage })));
 const StatsPage = lazy(() => loadStatsPage().then((module) => ({ default: module.StatsPage })));
+const SettingsPage = lazy(() => loadSettingsPage().then((module) => ({ default: module.SettingsPage })));
 const AdminFrame = lazy(() => loadAdminPage().then((module) => ({ default: module.AdminFrame })));
 const AdminPage = lazy(() => loadAdminPage().then((module) => ({ default: module.AdminPage })));
 const AdminDashboard = lazy(() => loadAdminDashboard().then((module) => ({ default: module.AdminDashboard })));
@@ -87,6 +91,9 @@ function preloadAppRoute(pathname: string) {
       break;
     case 'stats':
       void loadStatsPage();
+      break;
+    case 'settings':
+      void loadSettingsPage();
       break;
     case 'live-tv':
       void loadLiveTvPage();
@@ -190,7 +197,6 @@ function App() {
   const audio = useAudioPlayer();
   const audioRef = useRef(audio);
   audioRef.current = audio;
-  const artColor = useArtColor(audio.player.track?.posterUrl || audio.player.track?.thumbUrl);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -396,6 +402,14 @@ function App() {
   const expectedHubMode = activeFilters ? 'grid' : 'shelves';
   const canRenderHubData = data?.mode === expectedHubMode;
   const currentHubData = data;
+  // Ambience picks its colour from the audio track art when music is playing,
+  // otherwise from the hero backdrop so the page glows in the featured title.
+  const ambienceOn = useSettings().ambience;
+  const ambienceSource = audio.player.track?.posterUrl || audio.player.track?.thumbUrl
+    || (ambienceOn && currentHubData?.mode === 'shelves' && !activeFilters
+      ? currentHubData.heroes[0]?.backdropUrl || null
+      : null);
+  const artColor = useArtColor(ambienceOn ? ambienceSource : null);
   const sortedHomeShelves = useMemo(
     () => currentHubData?.mode === 'shelves' ? budgetHomeShelves(currentHubData.shelves, currentHubData.homeShelfLimit) : [],
     [currentHubData],
@@ -500,6 +514,7 @@ function App() {
         activeSection={activeSection}
       />
       <InstallPrompt enabled={Boolean(user)} />
+      <AmbientMode />
 
       <Suspense fallback={<RouteFallback />}>
         {isHubRoute ? (
@@ -651,6 +666,8 @@ function App() {
             error={statsPage.error}
             onSignIn={() => setSignInOpen(true)}
           />
+        ) : route.kind === 'settings' ? (
+          <SettingsPage />
         ) : route.kind === 'live-tv' ? (
           <LiveTvPage
             data={liveTv.data}
