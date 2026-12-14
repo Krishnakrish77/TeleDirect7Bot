@@ -329,6 +329,31 @@ _SECURITY_HEADERS = {
     "X-XSS-Protection": "1; mode=block",
 }
 
+# Applied to text/html responses only — script-src is meaningless on JSON.
+# Derived from what the React bundle actually loads:
+#   script-src 'self'            — the Vite bundle (no inline scripts)
+#   script-src https://telegram.org — Telegram Login Widget (layout.tsx)
+#   worker-src 'self' blob:      — libpgs PGS subtitle worker (pgs.ts)
+#   media-src 'self' blob:       — WebVTT/subtitle blobs (subtitles.ts, watch.tsx)
+#   img-src https:               — Telegram CDN photo URLs carried in the JWT
+# style-src 'unsafe-inline' is the one concession: the error template renders
+# an inline <style> block; style injection is low-severity while script-src
+# stays strict.
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' https://telegram.org; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: https:; "
+    "media-src 'self' blob:; "
+    "font-src 'self'; "
+    "connect-src 'self'; "
+    "worker-src 'self' blob:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
 
 @web.middleware
 async def security_middleware(request: web.Request, handler):
@@ -361,6 +386,7 @@ async def security_middleware(request: web.Request, handler):
         response.headers.setdefault(k, v)
     if ctype.startswith("text/html"):
         response.headers.setdefault("X-Robots-Tag", "noindex, nofollow, noarchive")
+        response.headers.setdefault("Content-Security-Policy", _CONTENT_SECURITY_POLICY)
     # HSTS — only on HTTPS deployments.  Tell browsers to always use
     # HTTPS for this origin for the next year.
     if _Var.HAS_SSL or getattr(_Var, "ON_KOYEB", False):
