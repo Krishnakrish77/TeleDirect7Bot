@@ -139,7 +139,7 @@ class JwtJtiTest(unittest.TestCase):
 
 
 class CsrfMiddlewareTest(unittest.IsolatedAsyncioTestCase):
-    def _req(self, *, method="POST", has_cookie=True, has_bearer=False, origin="", referer=""):
+    def _req(self, *, method="POST", has_cookie=True, has_bearer=False, origin="", referer="", fetch_site=None):
         req = SimpleNamespace()
         req.method = method
         req.path = "/api/test"
@@ -151,6 +151,8 @@ class CsrfMiddlewareTest(unittest.IsolatedAsyncioTestCase):
             req.headers["Origin"] = origin
         if referer is not None:
             req.headers["Referer"] = referer
+        if fetch_site:
+            req.headers["Sec-Fetch-Site"] = fetch_site
         return req
 
     async def _call(self, req):
@@ -174,6 +176,38 @@ class CsrfMiddlewareTest(unittest.IsolatedAsyncioTestCase):
     async def test_exempt_on_safe_method(self):
         with patch("main.server._csrf_get_allowed", return_value=(set(), set())):
             self.assertEqual(await self._call(self._req(method="GET", origin="https://evil.com")), "ok")
+
+    async def test_cross_site_fetch_metadata_rejected_even_with_matching_origin(self):
+        # Fetch Metadata is authoritative: an attacker page cannot strip it,
+        # so a cross-site value must reject even if Origin passed the
+        # allowlist (defense in depth for header-stripping tricks).
+        with patch("main.server._csrf_get_allowed", return_value=({"example.com"}, {"https://example.com"})):
+            res = await self._call(self._req(origin="https://example.com", fetch_site="cross-site"))
+            self.assertEqual(res.status, 403)
+
+    async def test_same_site_fetch_metadata_rejected(self):
+        with patch("main.server._csrf_get_allowed", return_value=({"example.com"}, {"https://example.com"})):
+            res = await self._call(self._req(origin="https://example.com", fetch_site="same-site"))
+            self.assertEqual(res.status, 403)
+
+    async def test_same_origin_fetch_metadata_passes_to_origin_check(self):
+        with patch("main.server._csrf_get_allowed", return_value=({"example.com"}, {"https://example.com"})):
+            self.assertEqual(
+                await self._call(self._req(origin="https://example.com", fetch_site="same-origin")), "ok")
+
+    async def test_fetch_metadata_none_passes_to_origin_check(self):
+        # "none" = user typed the address bar / direct navigation.
+        with patch("main.server._csrf_get_allowed", return_value=({"example.com"}, {"https://example.com"})):
+            self.assertEqual(
+                await self._call(self._req(origin="https://example.com", fetch_site="none")), "ok")
+
+    async def test_missing_fetch_metadata_uses_origin_checks(self):
+        # Non-browser clients (curl, VLC) send no Sec-Fetch-Site — the
+        # Origin/Referer logic stays the only gate.
+        with patch("main.server._csrf_get_allowed", return_value=({"example.com"}, {"https://example.com"})):
+            self.assertEqual(await self._call(self._req(origin="https://example.com")), "ok")
+            res = await self._call(self._req(origin="https://evil.com"))
+            self.assertEqual(res.status, 403)
 
         import main.server as srv
         self.assertFalse(hasattr(srv, "_csrf_allowed_host"), "_csrf_allowed_host dead helper should be deleted")

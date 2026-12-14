@@ -232,6 +232,19 @@ async def csrf_middleware(request: web.Request, handler):
         if cookie and not auth.startswith("Bearer "):
             origin = (request.headers.get("Origin") or "").strip()
             referer = (request.headers.get("Referer") or "").strip()
+            # Modern browsers always attach Fetch Metadata on cross-site
+            # navigations; a non-same-site value is authoritative even when
+            # Origin/Referer were stripped by redirects or privacy features.
+            # "same-site" (sibling subdomain) and "cross-site" are both
+            # rejected; "same-origin" and "none" (user-typed address bar)
+            # pass through to the Origin/Referer checks below.
+            fetch_site = (request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if fetch_site and fetch_site not in ("same-origin", "none"):
+                logging.warning(
+                    "CSRF fetch-metadata check failed: method=%s path=%s sec-fetch-site=%s",
+                    request.method, request.path, fetch_site,
+                )
+                return web.json_response({"error": "CSRF check failed", "reason": "cross-site request"}, status=403)
             allowed_hosts, allowed_origins = _csrf_get_allowed()
             # Fail closed — an empty allow-list means we cannot validate the
             # request origin, so reject cookie-authenticated writes instead of
