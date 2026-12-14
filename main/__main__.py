@@ -43,7 +43,7 @@ from main import utils
 from main import StreamBot
 from main.server import web_server
 from main.bot.clients import initialize_clients
-from main.utils import hls_session, media_index, migrations
+from main.utils import hls_session, media_index, migrations, user_auth
 
 
 _LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
@@ -93,6 +93,19 @@ async def _connect_catalogue_store() -> None:
 
         _spawn_startup(replica_catalogue_refresh_loop())
         return
+
+    # Revocation denylist: hydrate once Mongo is up, then refresh on an
+    # interval so replicas pick up logouts performed on other instances.
+    # Both are best-effort — decode_token still works when Mongo is down.
+    async def revoked_session_refresh_loop() -> None:
+        while True:
+            try:
+                await user_auth.load_revoked_jtis()
+            except Exception:
+                logging.exception("revoked-session refresh pass failed")
+            await asyncio.sleep(300)
+
+    _spawn_startup(revoked_session_refresh_loop())
 
     async def seed_then_reconcile() -> None:
         try:

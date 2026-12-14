@@ -6,6 +6,7 @@ import hmac
 import logging
 import secrets
 import time
+from datetime import datetime, timezone
 from typing import Optional
 
 import jwt
@@ -59,7 +60,6 @@ async def revoke_jti(jti: str, exp: int) -> None:
     if db is None:
         return
     try:
-        from datetime import datetime, timezone
         await _ensure_revoked_indexes()
         coll = db[_revoked_prefix]
         exp_dt = datetime.fromtimestamp(int(exp), tz=timezone.utc)
@@ -82,6 +82,38 @@ def is_revoked_sync(jti: str | None) -> bool:
     if not jti:
         return False
     return jti in _revoked_jtis
+
+
+async def load_revoked_jtis() -> int:
+    """Hydrate the in-process denylist from Mongo.
+
+    Logout persists jtis best-effort; without this hydration the denylist
+    is empty on every fresh process, so a Bearer token copied before logout
+    stays valid for its full 30-day TTL. Also lets replicas pick up
+    revocations performed on the leader. Unexpired entries only — the TTL
+    index prunes the collection, and an expired jti would fail decode_token
+    anyway. Safe to call repeatedly; later calls refresh rather than reset
+    (never evict — Mongo may be mid-outage while local logouts exist).
+    """
+    db = None
+    try:
+        db = _get_db()
+        if db is None:
+            return 0
+        cutoff = datetime.now(timezone.utc)
+        docs = db[_revoked_prefix].find(
+            {"exp": {"$gte": cutoff}}, {"_id": 1}
+        )
+        count = 0
+        async for doc in docs:
+            _revoked_jtis.add(str(doc["_id"]))
+            count += 1
+        if count:
+            logging.info("user_auth: %d revoked session(s) loaded from store", count)
+        return count
+    except Exception:
+        logging.exception("user_auth: load_revoked_jtis failed")
+        return 0
 
 
 def verify_telegram_payload(data: dict) -> bool:
