@@ -786,17 +786,21 @@ async def api_save_book_reader_data(request: web.Request) -> web.Response:
     return _json({"ok": saved})
 
 
+_VLC_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60  # 30 days, aligned with session TTL
+
+
 def _vlc_tracking_token(request: web.Request, item: HubItem) -> str:
     user = get_user(request)
     if not user:
         return ""
     user_id = int(user["sub"])
+    exp = int(time.time()) + _VLC_TOKEN_TTL_SECONDS
     token = hmac.new(
         Var.JWT_SECRET.encode(),
-        f"{user_id}:{item.message_id}".encode(),
+        f"{user_id}:{item.message_id}:{exp}".encode(),
         hashlib.sha256,
     ).hexdigest()[:32]
-    return f"{user_id}:{token}"
+    return f"{user_id}:{exp}:{token}"
 
 
 def _item_common(item: HubItem) -> dict:

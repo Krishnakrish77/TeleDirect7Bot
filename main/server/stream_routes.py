@@ -150,14 +150,23 @@ def _vlc_prune(now: float) -> None:
 
 
 def _vlc_verify(param: str, message_id: int) -> int | None:
-    """Return user_id if param is a valid VLC tracking token, else None."""
+    """Return user_id if param is a valid, unexpired VLC tracking token, else None.
+
+    Token format (minted by spa_routes._vlc_tracking_token):
+    ``{uid}:{exp}:{hmac_sha256(JWT_SECRET, "uid:message_id:exp")[:32]}``.
+    The expiry prevents a leaked VLC URL from writing another user's
+    watch history forever.
+    """
     from main.vars import Var as _Var
     try:
-        uid_str, tok = param.split(":", 1)
+        uid_str, exp_str, tok = param.split(":", 2)
         uid = int(uid_str)
+        exp = int(exp_str)
+        if exp < int(time.time()):
+            return None
         expected = _hmac.new(
             _Var.JWT_SECRET.encode(),
-            f"{uid}:{message_id}".encode(),
+            f"{uid}:{message_id}:{exp}".encode(),
             hashlib.sha256,
         ).hexdigest()[:32]
         if _hmac.compare_digest(expected, tok):
@@ -386,11 +395,13 @@ async def watch_handler(request: web.Request):
             _u = decode_token(_jwt)
             if _u:
                 vlc_user_id = int(_u["sub"])
+                vlc_exp = int(time.time()) + 30 * 24 * 60 * 60
                 vlc_token = _hmac.new(
                     _Var.JWT_SECRET.encode(),
-                    f"{vlc_user_id}:{message_id}".encode(),
+                    f"{vlc_user_id}:{message_id}:{vlc_exp}".encode(),
                     hashlib.sha256,
                 ).hexdigest()[:32]
+                vlc_token = f"{vlc_user_id}:{vlc_exp}:{vlc_token}"
         return web.Response(
             text=await render_page(message_id, secure_hash,
                                    vlc_user_id=vlc_user_id,
