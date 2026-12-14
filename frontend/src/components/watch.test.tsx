@@ -1355,6 +1355,7 @@ describe('WatchPage audio player', () => {
         watchKey={track.key}
         audio={makeAudio({ track, queue: [track], queueIndex: 0, currentTime: 12, duration: 100 })}
         onOpenQueue={vi.fn()}
+        navigate={vi.fn()}
       />,
     );
 
@@ -1373,7 +1374,7 @@ describe('WatchPage audio player', () => {
     const track = makeTrack();
     fetchWatchMock.mockResolvedValue({ mediaKind: 'music', item: track, albumTracks: [track] });
     const view = render(
-      <WatchPage watchKey={track.key} audio={makeAudio({ track, queue: [track], queueIndex: 0, duration: 100 })} onOpenQueue={vi.fn()} />,
+      <WatchPage watchKey={track.key} audio={makeAudio({ track, queue: [track], queueIndex: 0, duration: 100 })} onOpenQueue={vi.fn()} navigate={vi.fn()} />,
     );
 
     await screen.findByRole('heading', { name: 'Theme', level: 1 });
@@ -1400,6 +1401,7 @@ describe('WatchPage audio player', () => {
         watchKey={track.key}
         audio={makeAudio({ track, queue: [track], queueIndex: 0 })}
         onOpenQueue={onOpenQueue}
+        navigate={vi.fn()}
       />,
     );
 
@@ -1430,6 +1432,7 @@ describe('WatchPage audio player', () => {
         watchKey={track.key}
         audio={audio}
         onOpenQueue={vi.fn()}
+        navigate={vi.fn()}
       />,
     );
 
@@ -1454,6 +1457,7 @@ describe('WatchPage audio player', () => {
         watchKey={track.key}
         audio={makeAudio({ track, queue: [track], queueIndex: 0 })}
         onOpenQueue={vi.fn()}
+        navigate={vi.fn()}
         canDownload={false}
       />,
     );
