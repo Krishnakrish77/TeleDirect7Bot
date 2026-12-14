@@ -134,3 +134,41 @@ describe('ambient delay map', () => {
     expect(Object.keys(AMBIENT_DELAY_MS).sort()).toEqual(['later', 'quick', 'standard']);
   });
 });
+
+describe('AmbientMode re-arming', () => {
+  it('re-activates after artwork pool was empty, without user input', async () => {
+    // An activation whose artwork pool comes back empty deactivates; the idle
+    // timer re-arms itself, so a later cycle retries without user input.
+    let empty = true;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Promise.resolve({
+      ok: true,
+      json: async () => (empty
+        ? { items: [] }
+        : { items: [{ backdropUrl: '/bg-1.jpg', title: 'Dune' }] }),
+    })));
+    vi.useFakeTimers();
+    try {
+      updateSetting('ambientMode', true);
+      updateSetting('ambientDelay', 'quick');
+      const view = render(<AmbientMode />);
+      await act(async () => {});
+
+      // Cycle 1: activates, gets an empty pool, deactivates.
+      advancePastIdle(AMBIENT_DELAY_MS.quick);
+      await act(async () => { await Promise.resolve(); });
+      expect(view.container.querySelector('.ambient-screensaver')).toBeNull();
+
+      // Catalogue gains artwork; still no user input.
+      empty = false;
+
+      // Cycle 2: the idle timer re-arms itself after activation (delay +
+      // IMAGE_SWAP_MS), so activation retries on its own.
+      advancePastIdle(AMBIENT_DELAY_MS.quick + 15_000 + 100 + 74_100);
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { await Promise.resolve(); });
+      expect(view.container.querySelector('.ambient-screensaver')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

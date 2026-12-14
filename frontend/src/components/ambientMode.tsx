@@ -37,8 +37,16 @@ export function AmbientMode() {
         // app shell keeps unloaded <audio> elements mounted permanently.
         const mediaBusy = Array.from(document.querySelectorAll('video, audio'))
           .some((el) => el instanceof HTMLMediaElement && !el.paused && !el.ended);
-        if (document.hidden || document.querySelector('.video-shell') || mediaBusy) return;
+        if (document.hidden || document.querySelector('.video-shell') || mediaBusy) {
+          // Busy now, but the user may still go idle: re-check on a short
+          // cadence instead of dying until the next input event.
+          activityTimerRef.current = window.setTimeout(scheduleSleep, 15_000);
+          return;
+        }
         setActive(true);
+        // Keep cycling whether or not the artwork pool lands: a failed or
+        // empty fetch deactivates, and this re-arm retries after the delay.
+        activityTimerRef.current = window.setTimeout(scheduleSleep, delay + IMAGE_SWAP_MS);
       }, delay);
     };
 
@@ -52,7 +60,8 @@ export function AmbientMode() {
   }, [settings.ambientDelay, settings.ambientMode]);
 
   // Load the artwork pool once per activation; the hub API covers series and
-  // movies in one call and every card carries a backdrop.
+  // movies in one call and every card carries a backdrop. A failed or empty
+  // pool only deactivates; the idle timer's re-arm retries activation later.
   useEffect(() => {
     if (!active || artwork.length) return;
     let cancelled = false;
