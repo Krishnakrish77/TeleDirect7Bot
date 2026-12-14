@@ -712,6 +712,7 @@ function App() {
             }}
             serverSyncEnabled={Boolean(user)}
             canDownload={Boolean(user)}
+            navigate={navigate}
           />
         )}
       </Suspense>

@@ -1640,6 +1640,21 @@ def _video_choice_payload(item: HubItem, watched_keys: set[str] | None = None) -
     return payload
 
 
+def _quality_variant_payload(item: HubItem) -> dict:
+    """Lean descriptor for another upload of the same movie/episode.
+
+    The watch payload already carries the playing item in full; variants
+    only need enough to label and link the choice — not a full card.
+    """
+    return {
+        "key": f"{item.secure_hash}{item.message_id}",
+        "label": " - ".join(bit for bit in [item.source_type or "", item.quality or ""] if bit),
+        "sizeLabel": humanbytes(item.file_size) if item.file_size else "",
+        "playHref": _play_url(item),
+        "appHref": _app_watch_url(item),
+    }
+
+
 def _episode_navigator_payload(
     item: HubItem,
     watched_keys: set[str] | None = None,
@@ -2887,7 +2902,7 @@ def _video_watch_payload(
         "preferHls": codec_probe.source_needs_hls_for_audio(item),
         "videoCodec": item.video_codec or "",
         "pixFmt": item.pix_fmt or "",
-        "qualityVariants": [_video_choice_payload(variant) for variant in quality_variants],
+        "qualityVariants": [_quality_variant_payload(variant) for variant in quality_variants],
         "episodeNavigator": _episode_navigator_payload(item, watched_keys=watched_keys),
         "nextEpisode": next_ep,
         "introStart": float(item.intro_start or 0),

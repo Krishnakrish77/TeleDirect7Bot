@@ -323,6 +323,15 @@ export interface VideoChoice extends HubCard {
   firstAired?: string;
 }
 
+/** Lean descriptor for another upload of the same movie/episode. */
+export interface QualityVariant {
+  key: string;
+  label: string;
+  sizeLabel: string;
+  playHref: string;
+  appHref: string;
+}
+
 export interface SubtitleTrack {
   id: string;
   url: string;
@@ -402,7 +411,7 @@ export interface WatchVideo {
   preferHls: boolean;
   videoCodec: string;
   pixFmt: string;
-  qualityVariants: VideoChoice[];
+  qualityVariants: QualityVariant[];
   episodeNavigator?: {
     title: string;
     seriesHref: string;

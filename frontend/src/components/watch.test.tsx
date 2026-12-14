@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { attachUserSubtitle, deleteContinueEntry, fetchAudioTracks, fetchContinueMap, fetchRating, fetchSubtitles, fetchWatch, recordWatchHistory, saveContinueEntry, searchUserSubtitles, setRating } from '../api';
 import type { AudioPlayerHandle, PlayerState } from '../hooks/audio';
-import type { AudioTrackOption, SubtitleTrack, VideoChoice, WatchTrack, WatchVideo } from '../types';
+import type { AudioTrackOption, SubtitleTrack, WatchTrack, WatchVideo } from '../types';
 import { resetHlsLibrary } from '../media/hls';
 import { STILL_WATCHING_TIMEOUT_MS, WatchPage } from './watch';
 
@@ -162,27 +162,6 @@ function makeVideo(overrides: Partial<WatchVideo> = {}): WatchVideo {
   } as WatchVideo;
 }
 
-function makeVideoChoice(overrides: Partial<VideoChoice> = {}): VideoChoice {
-  const base = makeVideo({
-    key: 'video-key-720',
-    itemId: 'item-video-key-720',
-    title: 'Pilot 720p',
-    quality: '720p',
-      sourceType: '',
-    appHref: '/app/watch/video-key-720',
-    classicHref: '/watch/video-key-720',
-  });
-  return {
-    ...base,
-    type: 'movie',
-    label: '720p',
-    playHref: '/app/watch/video-key-720',
-    detailsHref: '/app/movie/pilot',
-    aspect: 'poster',
-    ...overrides,
-  } as unknown as VideoChoice;
-}
-
 function makeTrack(overrides: Partial<WatchTrack> = {}): WatchTrack {
   return {
     key: 'track-key',
@@ -220,7 +199,7 @@ function makeTrack(overrides: Partial<WatchTrack> = {}): WatchTrack {
   };
 }
 
-function renderWatchPage(video = makeVideo(), options: { serverSyncEnabled?: boolean; canDownload?: boolean } = {}) {
+function renderWatchPage(video = makeVideo(), options: { serverSyncEnabled?: boolean; canDownload?: boolean; navigate?: (href: string, replace?: boolean) => void } = {}) {
   fetchWatchMock.mockResolvedValue({
     mediaKind: 'video',
     item: video,
@@ -233,6 +212,7 @@ function renderWatchPage(video = makeVideo(), options: { serverSyncEnabled?: boo
       onOpenQueue={vi.fn()}
       serverSyncEnabled={options.serverSyncEnabled}
       canDownload={options.canDownload}
+      navigate={options.navigate ?? vi.fn()}
     />,
   );
 }
@@ -1117,7 +1097,10 @@ describe('WatchPage video player', () => {
   });
 
   it('keeps volume and quality variants available inside the video menu', async () => {
-    const view = renderWatchPage(makeVideo({ qualityVariants: [makeVideoChoice()] }));
+    const navigate = vi.fn();
+    const view = renderWatchPage(makeVideo({
+      qualityVariants: [{ key: 'video-key-720', label: '720p', sizeLabel: '1.4 GiB', playHref: '/app/watch/video-key-720', appHref: '/app/watch/video-key-720' }],
+    }), { navigate });
 
     await screen.findByRole('heading', { name: 'Pilot' });
     const video = view.container.querySelector('video') as HTMLVideoElement;
@@ -1126,7 +1109,13 @@ describe('WatchPage video player', () => {
     fireEvent.change(screen.getByLabelText('Video volume'), { target: { value: '0.4' } });
     await waitFor(() => expect(video.volume).toBe(0.4));
 
-    expect(screen.getByRole('menuitem', { name: /720pOpen/i }).getAttribute('href')).toBe('/app/watch/video-key-720');
+    const qualitySelect = screen.getByLabelText('Quality variant') as HTMLSelectElement;
+    expect(qualitySelect.options[qualitySelect.selectedIndex]?.textContent).toBe('1080p');
+    expect(qualitySelect.options).toHaveLength(2);
+    expect(qualitySelect.options[1]?.textContent).toBe('720p');
+
+    fireEvent.change(qualitySelect, { target: { value: 'video-key-720' } });
+    expect(navigate).toHaveBeenCalledWith('/app/watch/video-key-720');
   });
 
   it('opens subtitle search in its own sheet instead of extending the playback menu', async () => {

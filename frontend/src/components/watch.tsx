@@ -2,7 +2,7 @@ import { type CSSProperties, DragEvent, MouseEvent, TouchEvent, useCallback, use
 import { attachUserSubtitle, deleteContinueEntry, fetchAudioTracks, fetchContinueMap, fetchSubtitles, fetchWatch, recordWatchHistory, saveContinueEntry, searchUserSubtitles } from '../api';
 import { CaptionsIcon, CheckIcon, ChevronRightIcon, DownloadIcon, FilmIcon, HeartIcon, ListIcon, ListPlusIcon, MaximizeIcon, MoreVerticalIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SearchIcon, ShareIcon, ShuffleIcon, SkipBackIcon, SkipForwardIcon, VolumeIcon, XIcon } from '../icons';
 import { formatClock, RESTORE_AUDIO_MEDIA_SESSION_EVENT, type AudioPlayerHandle, type PlayerState } from '../hooks/audio';
-import type { AudioTrackOption, SubtitleSearchResult, SubtitleTrack, WatchResponse, WatchTrack, WatchVideo } from '../types';
+import type { AudioTrackOption, QualityVariant, SubtitleSearchResult, SubtitleTrack, WatchResponse, WatchTrack, WatchVideo } from '../types';
 import { ErrorPanel, LoadingRows } from './common';
 import { LyricsFlipCard, LyricsPanel } from './lyrics';
 import { RatingControls } from './rating';
@@ -402,6 +402,7 @@ export function WatchPage({
   onToggleSaved,
   serverSyncEnabled = false,
   canDownload = true,
+  navigate,
 }: {
   watchKey: string;
   audio: AudioPlayerHandle;
@@ -411,6 +412,7 @@ export function WatchPage({
   onToggleSaved?: (itemId: string) => void;
   serverSyncEnabled?: boolean;
   canDownload?: boolean;
+  navigate: (href: string, replace?: boolean) => void;
 }) {
   const { player, playTrack, playRelative, playQueueIndex, addToQueue, shuffleQueue,
     togglePlayback, seek, cycleRepeatMode, setVolume, toggleMute,
@@ -460,7 +462,7 @@ export function WatchPage({
   }
 
   if (isWatchVideo(data.item)) {
-    return <VideoWatchPage key={data.item.key} video={data.item} serverSyncEnabled={serverSyncEnabled} canDownload={canDownload} />;
+    return <VideoWatchPage key={data.item.key} video={data.item} serverSyncEnabled={serverSyncEnabled} canDownload={canDownload} navigate={navigate} />;
   }
 
   if (!isWatchTrack(data.item)) {
@@ -815,10 +817,12 @@ function VideoWatchPage({
   video,
   serverSyncEnabled = false,
   canDownload = true,
+  navigate,
 }: {
   video: WatchVideo;
   serverSyncEnabled?: boolean;
   canDownload?: boolean;
+  navigate: (href: string, replace?: boolean) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -2534,19 +2538,22 @@ function VideoWatchPage({
               </select>
             </label>
             {video.qualityVariants.length > 0 && (
-              <>
-                <div className="video-menu-label" role="presentation">Quality</div>
-                <a className="video-menu-row" role="menuitem" href={video.appHref}>
-                  <span>{playbackOptionInfo(video).label}</span>
-                  <strong>Current</strong>
-                </a>
-                {video.qualityVariants.map((variant) => (
-                  <a key={variant.key} className="video-menu-row" role="menuitem" href={variant.playHref}>
-                    <span>{playbackOptionInfo(variant).label}</span>
-                    <strong>Open</strong>
-                  </a>
-                ))}
-              </>
+              <label className="video-menu-row">
+                <span>Quality</span>
+                <select
+                  value={video.key}
+                  onChange={(event) => {
+                    const choice = video.qualityVariants.find((variant) => variant.key === event.currentTarget.value);
+                    if (choice) navigate(choice.appHref);
+                  }}
+                  aria-label="Quality variant"
+                >
+                  <option key={video.key} value={video.key}>{playbackOptionInfo(video).label}</option>
+                  {video.qualityVariants.map((variant) => (
+                    <option key={variant.key} value={variant.key}>{variant.label || 'Unknown'}</option>
+                  ))}
+                </select>
+              </label>
             )}
             <Button type="button" variant="ghost" size="sm" className="video-menu-row" role="menuitem" onClick={openAirPlay}>
               <span>AirPlay</span>
@@ -2614,19 +2621,18 @@ function VideoWatchPage({
               <small>{video.durationLabel || 'Now playing'}</small>
               <em>Playing</em>
             </a>
-            {video.qualityVariants.map((variant) => {
-              const option = playbackOptionInfo(variant);
-              return <a
+            {video.qualityVariants.map((variant) => (
+              <a
                 key={variant.key}
                 className="playback-option"
                 href={variant.playHref}
-                aria-label={`Open ${option.label}`}
+                aria-label={`Open ${variant.label || 'version'}`}
               >
-                <strong>{option.label}</strong>
-                <small>{[variant.durationLabel, variant.fileSizeLabel].filter(Boolean).join(' - ')}</small>
+                <strong>{variant.label || 'Unknown'}</strong>
+                <small>{variant.sizeLabel}</small>
                 <em>Open</em>
-              </a>;
-            })}
+              </a>
+            ))}
           </div>
         </section>
       )}

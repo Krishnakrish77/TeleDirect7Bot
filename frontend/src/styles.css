@@ -9782,17 +9782,12 @@ img {
   accent-color: var(--brand);
 }
 
-.video-menu-label,
-.video-menu-status {
-  padding: 0.4rem 0.55rem 0.2rem;
-  color: var(--dim);
-  font-size: 0.72rem;
-  font-weight: 900;
-}
-
 .video-menu-status {
   padding-block: 0.45rem;
+  padding-inline: 0.55rem;
   color: #fdba74;
+  font-size: 0.72rem;
+  font-weight: 900;
   line-height: 1.35;
 }
 
@@ -10167,14 +10162,6 @@ img {
     grid-area: classic;
   }
 
-  .video-options-menu {
-    width: min(22rem, calc(100% - 1.5rem));
-    max-height: none;
-    gap: 0.35rem;
-    overflow: visible;
-  }
-
-  .video-menu-label,
   .video-menu-status {
     grid-column: auto;
   }
