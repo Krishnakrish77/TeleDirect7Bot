@@ -129,24 +129,18 @@ def _prompt_meta(item) -> dict:
 def _first_item_by_artist(artist_ref: str):
     """The newest item for an artist-page anchor.
 
-    The artist route key is a slug (``/artist/adrianne-lenker``); match it
-    the way the artist page itself does — slug every credited artist on an
-    item and compare. A display-name ref (slugified) also works.
+    The artist route key is a slug (``/artist/adrianne-lenker``); resolve it
+    via the derived artist-slug bucket (same index the artist page uses)
+    instead of re-slugging every credit of every item per chat message.
+    A display-name ref (slugified) also works.
     """
     ref = str(artist_ref or "").strip().lower()
     if not ref:
         return None
-    best = None
-    for item in media_index._items.values():
-        if getattr(item, "hidden", False) or (getattr(item, "media_kind", "") or "") != "audio":
-            continue
-        artist_field = str(getattr(item, "artist", "") or "")
-        slugs = [media_index._artist_slug(c) for c in media_index._artist_credits(artist_field)]
-        if ref not in slugs and media_index._artist_slug(ref) not in slugs:
-            continue
-        if best is None or item.message_id > best.message_id:
-            best = item
-    return best
+    candidates = media_index.tracks_by_artist_slug(ref)
+    if not candidates:
+        candidates = media_index.tracks_by_artist_slug(media_index._artist_slug(ref))
+    return max(candidates, key=lambda it: it.message_id, default=None)
 
 
 def _first_item_for_person(person_slug: str):

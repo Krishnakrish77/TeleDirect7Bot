@@ -1767,6 +1767,23 @@ function VideoWatchPage({
     showToast(delta > 0 ? '+10s' : '-10s');
   }, [currentTime, seekVideo, showToast]);
 
+  // Live refs for the MediaSession effect: its handlers close over volatile
+  // callbacks (seekVideoBy depends on currentTime), so registering with the
+  // callbacks as deps re-registered every handler on each second-tick —
+  // churning the global singleton ~1×/s during playback. The handlers read
+  // the refs instead; registration then only depends on payload changes.
+  // Must sit below every callback's declaration (TDZ).
+  const playNextEpisodeRef = useRef(playNextEpisode);
+  const playVideoRef = useRef(playVideo);
+  const pauseVideoRef = useRef(pauseVideo);
+  const seekVideoRef = useRef(seekVideo);
+  const seekVideoByRef = useRef(seekVideoBy);
+  playNextEpisodeRef.current = playNextEpisode;
+  playVideoRef.current = playVideo;
+  pauseVideoRef.current = pauseVideo;
+  seekVideoRef.current = seekVideo;
+  seekVideoByRef.current = seekVideoBy;
+
   const replayCurrentVideo = useCallback(() => {
     setShowNext(false);
     seekVideo(0);
@@ -1939,18 +1956,18 @@ function VideoWatchPage({
       // Metadata is optional; controls should still work without it.
     }
 
-    setVideoMediaSessionAction('play', () => playVideo());
-    setVideoMediaSessionAction('pause', () => pauseVideo());
+    setVideoMediaSessionAction('play', () => playVideoRef.current());
+    setVideoMediaSessionAction('pause', () => pauseVideoRef.current());
     setVideoMediaSessionAction('seekto', (details) => {
-      if (Number.isFinite(details.seekTime)) seekVideo(details.seekTime || 0);
+      if (Number.isFinite(details.seekTime)) seekVideoRef.current(details.seekTime || 0);
     });
-    setVideoMediaSessionAction('seekbackward', (details) => seekVideoBy(-(details.seekOffset || 10)));
-    setVideoMediaSessionAction('seekforward', (details) => seekVideoBy(details.seekOffset || 10));
-    setVideoMediaSessionAction('previoustrack', () => seekVideo(0));
-    setVideoMediaSessionAction('nexttrack', video.nextEpisode ? playNextEpisode : null);
+    setVideoMediaSessionAction('seekbackward', (details) => seekVideoByRef.current(-(details.seekOffset || 10)));
+    setVideoMediaSessionAction('seekforward', (details) => seekVideoByRef.current(details.seekOffset || 10));
+    setVideoMediaSessionAction('previoustrack', () => seekVideoRef.current(0));
+    setVideoMediaSessionAction('nexttrack', video.nextEpisode ? () => playNextEpisodeRef.current() : null);
     setVideoMediaSessionAction('stop', () => {
-      pauseVideo();
-      seekVideo(0);
+      pauseVideoRef.current();
+      seekVideoRef.current(0);
     });
     setVideoMediaSessionPlaybackState(false);
     setVideoMediaSessionPosition();
@@ -1973,11 +1990,6 @@ function VideoWatchPage({
       window.dispatchEvent(new Event(RESTORE_AUDIO_MEDIA_SESSION_EVENT));
     };
   }, [
-    pauseVideo,
-    playNextEpisode,
-    playVideo,
-    seekVideo,
-    seekVideoBy,
     setVideoMediaSessionAction,
     setVideoMediaSessionPlaybackState,
     setVideoMediaSessionPosition,

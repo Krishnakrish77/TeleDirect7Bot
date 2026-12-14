@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { clearAllContinue, deleteContinueEntry, dismissRecommendation, fetchContinueItems, fetchMusicGenres, saveContinueEntry, trackRecommendationEvents } from '../api';
 import type { MusicGenreFacet } from '../api';
 import { localAppHref } from '../navigation';
@@ -375,6 +375,25 @@ export function ShelfRow({
   const trackedImpressions = useRef<Set<string>>(new Set());
   const isPersonalized = shelf.dismissable || /^because you like /i.test(shelf.name);
 
+  // Stable identities for the memoized MediaCard: inline arrow props would
+  // be fresh objects on every ShelfRow render, defeating the memo and
+  // re-rendering every shelf card on each App-level state tick (e.g. the
+  // whole-second setPlayer during audio playback).
+  const handleDismiss = useCallback((meta: RecommendationMeta, dismissedCard: HubCard) => {
+    setDismissed((current) => new Set(current).add(dismissedCard.itemId));
+    if (onDismiss) onDismiss(meta, dismissedCard);
+    else void dismissRecommendation(meta.tmdbId, meta.kind).catch(() => undefined);
+  }, [onDismiss]);
+
+  // One recommendation object per card, rebuilt only when the shelf changes —
+  // not a fresh literal per render per card.
+  const recommendations = useMemo(
+    () => (isPersonalized
+      ? shelf.items.map((_, position) => ({ source: 'home' as const, shelf: shelf.name, position }))
+      : shelf.items.map(() => undefined)),
+    [isPersonalized, shelf.items, shelf.name],
+  );
+
   useEffect(() => {
     if (!isPersonalized) return;
     const unseen = shelf.items.flatMap((card, position) => {
@@ -460,12 +479,8 @@ export function ShelfRow({
               saved={saved.has(card.itemId)}
               onToggleSaved={onToggleSaved}
               dismissMeta={recMeta}
-              onDismiss={(meta, dismissedCard) => {
-                setDismissed((current) => new Set(current).add(dismissedCard.itemId));
-                if (onDismiss) onDismiss(meta, dismissedCard);
-                else void dismissRecommendation(meta.tmdbId, meta.kind).catch(() => undefined);
-              }}
-              recommendation={isPersonalized ? { source: 'home', shelf: shelf.name, position: index } : undefined}
+              onDismiss={handleDismiss}
+              recommendation={recommendations[index]}
             />
           );
         })}

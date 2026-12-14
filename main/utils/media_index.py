@@ -240,6 +240,14 @@ _art_buckets_stale = True
 _title_slug_buckets: dict[str, list[HubItem]] = {}
 _title_slug_buckets_stale = True
 
+# Derived person/artist slug maps — slug → visible members. Cast and
+# director cover every credited name; artist covers audio credits. Without
+# them each person/artist page request re-slugged every name on every item
+# (NFKD normalize + regex per cast member) — O(catalogue x names) per hit.
+_cast_slug_buckets: dict[str, list[HubItem]] = {}
+_director_slug_buckets: dict[str, list[HubItem]] = {}
+_artist_slug_buckets: dict[str, list[HubItem]] = {}
+
 # --- Durable store (Mongo when configured) ---------------------------------
 # When ``STORE_BACKEND=mongo``, every mutation also writes-through to
 # MongoDB Atlas. The in-memory ``_items`` dict stays authoritative
@@ -1663,6 +1671,12 @@ async def refresh_from_store() -> int:
     return merged
 
 
+# Strong refs for the detached catalogue-refresh notify tasks — a bare
+# create_task is GC-able mid-await and a collected nudge silently skips
+# replica refresh until the next periodic sweep.
+_notify_tasks: set = set()
+
+
 def notify_peers_of_update() -> None:
     """Fire-and-forget signed nudge after a successful catalogue write.
 
@@ -1716,7 +1730,11 @@ def notify_peers_of_update() -> None:
                     logging.warning("catalogue-refresh hook to %s failed: %s", base, exc)
 
     try:
-        _asyncio.create_task(_notify_all())
+        # Strong ref: this nudge is fire-and-forget; a GC-collected task
+        # would silently skip replica refresh until the next periodic sweep.
+        task = _asyncio.create_task(_notify_all())
+        _notify_tasks.add(task)
+        task.add_done_callback(_notify_tasks.discard)
     except Exception:
         logging.debug("catalogue-refresh hook dispatch failed", exc_info=True)
 
@@ -2120,35 +2138,45 @@ def _normalise_search_text(value: str) -> str:
 
 
 def _episode_search_aliases(item: HubItem) -> str:
-    if item.season is not None and item.episode is not None:
-        season, episode = int(item.season), int(item.episode)
+    season = getattr(item, "season", None)
+    episode = getattr(item, "episode", None)
+    if season is not None and episode is not None:
+        season, episode = int(season), int(episode)
         return " ".join((
             f"s{season:02d}e{episode:02d}", f"s{season}e{episode}",
             f"{season}x{episode:02d}", f"{season}x{episode}",
             f"season {season} episode {episode}",
         ))
-    if item.episode is not None:
-        return f"episode {int(item.episode)} ep {int(item.episode)}"
+    if episode is not None:
+        return f"episode {int(episode)} ep {int(episode)}"
     return ""
 
 
 def _search_fields(item: HubItem) -> dict[str, str]:
-    """Normalized searchable fields. Keep field boundaries for ranking."""
+    """Normalized searchable fields. Keep field boundaries for ranking.
+
+    getattr-based access: test fixtures pass SimpleNamespace partials that
+    carry only the fields they exercise; production rows always have every
+    attribute, so this only widens tolerance, never changes values.
+    """
     return {
-        "title": _normalise_search_text(item.title),
-        "series": _normalise_search_text(item.series_title),
-        "artist": _normalise_search_text(item.artist),
-        "album": _normalise_search_text(item.album_title),
-        "cast": _normalise_search_text(" ".join(item.cast)),
-        "director": _normalise_search_text(item.director),
-        "genres": _normalise_search_text(" ".join(item.tmdb_genres)),
-        "keywords": _normalise_search_text(" ".join(item.tmdb_keywords)),
+        "title": _normalise_search_text(getattr(item, "title", "")),
+        "series": _normalise_search_text(getattr(item, "series_title", "")),
+        "artist": _normalise_search_text(getattr(item, "artist", "")),
+        "album": _normalise_search_text(getattr(item, "album_title", "")),
+        "cast": _normalise_search_text(" ".join(getattr(item, "cast", None) or [])),
+        "director": _normalise_search_text(getattr(item, "director", "")),
+        "genres": _normalise_search_text(" ".join(getattr(item, "tmdb_genres", None) or [])),
+        "keywords": _normalise_search_text(" ".join(getattr(item, "tmdb_keywords", None) or [])),
         "episode": _normalise_search_text(" ".join((
-            item.episode_title, item.episode_overview, _episode_search_aliases(item),
+            getattr(item, "episode_title", ""), getattr(item, "episode_overview", ""),
+            _episode_search_aliases(item),
         ))),
         "metadata": _normalise_search_text(" ".join((
-            item.description, item.overview, item.file_name, item.imdb_id,
-            str(item.year or ""), item.quality, " ".join(item.tags),
+            getattr(item, "description", ""), getattr(item, "overview", ""),
+            getattr(item, "file_name", ""), getattr(item, "imdb_id", ""),
+            str(getattr(item, "year", None) or ""), getattr(item, "quality", ""),
+            " ".join(getattr(item, "tags", None) or []),
         ))),
     }
 
@@ -2169,6 +2197,9 @@ def _build_derived_indexes(items: List[HubItem]) -> dict:
     movies: dict[str, list[HubItem]] = {}
     albums: dict[str, list[HubItem]] = {}
     title_slugs: dict[str, list[HubItem]] = {}
+    cast_slugs: dict[str, list[HubItem]] = {}
+    director_slugs: dict[str, list[HubItem]] = {}
+    artist_slugs: dict[str, list[HubItem]] = {}
     for item in items:
         if item.hidden:
             continue
@@ -2180,15 +2211,17 @@ def _build_derived_indexes(items: List[HubItem]) -> dict:
         title_tokens.update(token_sets["title"])
         title_tokens.update(token_sets["series"])
         docs[item.message_id] = {"fields": fields, "tokens": token_sets}
+        series_key = getattr(item, "series_key", "")
+        movie_key = getattr(item, "movie_key", "")
         if (item.media_kind or "") != "audio":
-            if item.series_key:
-                art.setdefault(("series", item.series_key), []).append(item)
-            elif item.movie_key:
-                art.setdefault(("movie", item.movie_key), []).append(item)
-        if item.series_key:
-            series.setdefault(item.series_key, []).append(item)
-        elif item.movie_key:
-            movies.setdefault(item.movie_key, []).append(item)
+            if series_key:
+                art.setdefault(("series", series_key), []).append(item)
+            elif movie_key:
+                art.setdefault(("movie", movie_key), []).append(item)
+        if series_key:
+            series.setdefault(series_key, []).append(item)
+        elif movie_key:
+            movies.setdefault(movie_key, []).append(item)
         # Lazy import: rec_engine imports this module (watch badges need the
         # same normalized-title identity the recommendation exclusion uses).
         from main.utils.rec_engine import normalize_title_key
@@ -2199,6 +2232,18 @@ def _build_derived_indexes(items: List[HubItem]) -> dict:
             album_key = getattr(item, "album_key", "") or ""
             if album_key:
                 albums.setdefault(album_key, []).append(item)
+            for artist in _artist_credits(getattr(item, "artist", "") or ""):
+                artist_slug = _artist_slug(artist)
+                if artist_slug:
+                    artist_slugs.setdefault(artist_slug, []).append(item)
+        for name in (getattr(item, "cast", None) or []):
+            cast_slug = _person_slug(name)
+            if cast_slug:
+                cast_slugs.setdefault(cast_slug, []).append(item)
+        for name in _director_credits(getattr(item, "director", "") or ""):
+            director_slug = _person_slug(name)
+            if director_slug:
+                director_slugs.setdefault(director_slug, []).append(item)
     for bucket in series.values():
         bucket.sort(key=lambda e: (e.season or 0, e.episode or 0, e.message_id))
     for bucket in movies.values():
@@ -2222,6 +2267,9 @@ def _build_derived_indexes(items: List[HubItem]) -> dict:
         "movies": movies,
         "albums": albums,
         "title_slugs": title_slugs,
+        "cast_slugs": cast_slugs,
+        "director_slugs": director_slugs,
+        "artist_slugs": artist_slugs,
     }
 
 
@@ -2229,6 +2277,7 @@ def _apply_derived_indexes(built: dict) -> None:
     global _search_index, _search_docs, _search_title_tokens, _search_tokens_sorted
     global _art_buckets, _series_buckets, _movie_buckets, _album_buckets
     global _title_slug_buckets
+    global _cast_slug_buckets, _director_slug_buckets, _artist_slug_buckets
     _search_index = built["postings"]
     _search_docs = built["docs"]
     _search_title_tokens = built["title_tokens"]
@@ -2238,6 +2287,9 @@ def _apply_derived_indexes(built: dict) -> None:
     _movie_buckets = built["movies"]
     _album_buckets = built["albums"]
     _title_slug_buckets = built["title_slugs"]
+    _cast_slug_buckets = built["cast_slugs"]
+    _director_slug_buckets = built["director_slugs"]
+    _artist_slug_buckets = built["artist_slugs"]
 
 
 def _rebuild_derived_sync() -> None:
@@ -3148,13 +3200,13 @@ def items_by_cast_slug(slug: str) -> List[HubItem]:
     """Return one item per title where any cast member matches the slug.
 
     Deduped by group so a movie/series with several quality variants shows
-    once on the person page rather than once per uploaded file.
+    once on the person page rather than once per uploaded file. Reads the
+    derived cast-slug bucket (O(1) lookup) instead of re-slugging every
+    cast name on every item per request.
     """
-    matches = [
-        it for it in _items.values()
-        if it.cast and not it.hidden
-        and any(_person_slug(name) == slug for name in it.cast)
-    ]
+    if _title_slug_buckets_stale:
+        _rebuild_derived_sync()
+    matches = list(_cast_slug_buckets.get(slug, []))
     matches.sort(key=lambda it: (-(it.year or 0), it.title or ""))
     return _dedup_by_group(matches)
 
@@ -3164,26 +3216,25 @@ def items_by_director_slug(slug: str) -> List[HubItem]:
 
     Deduped by group (see items_by_cast_slug) to collapse multi-variant titles.
     """
-    matches = [
-        it for it in _items.values()
-        if it.director and not it.hidden
-        and any(_person_slug(name) == slug for name in _director_credits(it.director))
-    ]
+    if _title_slug_buckets_stale:
+        _rebuild_derived_sync()
+    matches = list(_director_slug_buckets.get(slug, []))
     matches.sort(key=lambda it: (-(it.year or 0), it.title or ""))
     return _dedup_by_group(matches)
 
 
 def person_display_name(slug: str) -> str:
     """Resolve the canonical display name for a person slug."""
-    for it in _items.values():
-        for name in (it.cast or []):
-            if _person_slug(name) == slug:
-                return name
-    for it in _items.values():
-        if it.director:
-            for name in _director_credits(it.director):
-                if _person_slug(name) == slug:
-                    return name
+    if _title_slug_buckets_stale:
+        _rebuild_derived_sync()
+    cast_match = _cast_slug_buckets.get(slug)
+    if cast_match:
+        return next((name for name in cast_match[0].cast or []
+                     if _person_slug(name) == slug), slug)
+    director_match = _director_slug_buckets.get(slug)
+    if director_match:
+        return next((name for name in _director_credits(director_match[0].director or "")
+                     if _person_slug(name) == slug), slug)
     return slug
 
 
@@ -3191,15 +3242,11 @@ def tracks_by_artist_slug(slug: str) -> List[HubItem]:
     """Return all non-hidden audio tracks where ANY credited artist matches slug.
 
     Handles multi-artist fields like 'Artist A, Artist B feat. Artist C'.
+    Reads the derived artist-slug bucket instead of scanning the catalogue.
     """
-    def _matches(artist_str: str) -> bool:
-        return any(_artist_slug(a) == slug for a in _artist_credits(artist_str))
-
-    matches = [
-        it for it in _items.values()
-        if it.media_kind == "audio" and it.artist and not it.hidden
-        and _matches(it.artist)
-    ]
+    if _title_slug_buckets_stale:
+        _rebuild_derived_sync()
+    matches = list(_artist_slug_buckets.get(slug, []))
     matches.sort(key=lambda t: (t.album_title or "", t.track_number or 999, t.title or ""))
     return matches
 

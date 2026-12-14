@@ -884,6 +884,8 @@ function EditModal({
   const [isBook, setIsBook] = useState(false);
   const [seriesKey, setSeriesKey] = useState('');
   const [introDetecting, setIntroDetecting] = useState(false);
+  // Cancels the in-flight intro-detect poll loop; set on unmount.
+  const introDetectCancelledRef = useRef<(() => void) | null>(null);
   const [introDetectStatus, setIntroDetectStatus] = useState('');
   const [bookSearchLoading, setBookSearchLoading] = useState(false);
   const [bookMatches, setBookMatches] = useState<BookMetadataCandidate[]>([]);
@@ -960,6 +962,11 @@ function EditModal({
   // Cancel pending TMDB preview debounce on unmount.
   useEffect(() => () => {
     if (tmdbDebounceRef.current) clearTimeout(tmdbDebounceRef.current);
+  }, []);
+
+  // Cancel the intro-detect poll loop on unmount.
+  useEffect(() => () => {
+    introDetectCancelledRef.current?.();
   }, []);
 
   const setField = useCallback(<K extends keyof FormState>(key: K, value: FormState[K]) => {
@@ -1445,9 +1452,18 @@ function EditModal({
                               variant="secondary"
                               size="sm"
                               style={{ marginLeft: '0.5rem' }}
+                              disabled={introDetecting}
                               onClick={async () => {
                                 setIntroDetecting(true);
                                 setIntroDetectStatus('Starting detection…');
+                                // Cancelled when the component unmounts or a
+                                // newer detection starts — without this the
+                                // for(;;) poll kept firing fetchAdminStatus
+                                // every 2s (up to ~10 min of server-side
+                                // fingerprinting) into a dead component.
+                                let cancelled = false;
+                                introDetectCancelledRef.current = () => { cancelled = true; };
+                                let consecutiveErrors = 0;
                                 try {
                                   const res = await fetch(`/api/app/admin/series/${encodeURIComponent(seriesKey)}/detect-intro`, { method: 'POST' });
                                   const body = await res.json().catch(() => ({}));
@@ -1461,12 +1477,22 @@ function EditModal({
                                   // per-series run finishes.
                                   const total = body.episodes ?? 0;
                                   for (;;) {
+                                    if (cancelled) return;
                                     await new Promise<void>((resolve) => setTimeout(resolve, 2000));
+                                    if (cancelled) return;
                                     let s = undefined;
                                     try {
                                       s = (await fetchAdminStatus()).intro_detect;
+                                      consecutiveErrors = 0;
                                     } catch {
-                                      continue; // transient poll error — detection still running server-side
+                                      // Transient poll errors are expected, but a
+                                      // dead endpoint must not poll forever.
+                                      consecutiveErrors += 1;
+                                      if (consecutiveErrors >= 5) {
+                                        setIntroDetectStatus('Lost contact with the server — detection may still be running.');
+                                        return;
+                                      }
+                                      continue;
                                     }
                                     if (!s?.series_running) {
                                       if (s?.series_error) {
@@ -1486,6 +1512,7 @@ function EditModal({
                                 } catch {
                                   setIntroDetectStatus('Detection request failed');
                                 } finally {
+                                  introDetectCancelledRef.current = null;
                                   setIntroDetecting(false);
                                 }
                               }}

@@ -5,6 +5,29 @@ import asyncio
 import logging
 from logging.handlers import RotatingFileHandler
 
+# Strong refs for fire-and-forget startup tasks. A bare create_task is
+# GC-able mid-await (asyncio only guarantees delivery to the event loop's
+# WeakSet) — a collected seed task would silently skip catalogue recovery,
+# a collected sweep loop would silently disable its job. The done callback
+# also surfaces failures these paths' internal try/except might miss.
+_startup_tasks: set[asyncio.Task] = set()
+
+
+def _spawn_startup(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _startup_tasks.add(task)
+    task.add_done_callback(_startup_tasks.discard)
+    task.add_done_callback(_log_task_failure)
+    return task
+
+
+def _log_task_failure(task: asyncio.Task) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logging.error("startup task failed: %r", exc, exc_info=exc)
+
 # Replace asyncio's default event loop with uvloop — Cython-based, ~2–4×
 # faster on event-loop ops. aiohttp + pyrogram pick it up transparently.
 try:
@@ -68,7 +91,7 @@ async def _connect_catalogue_store() -> None:
                 except Exception:
                     logging.exception("replica catalogue refresh failed")
 
-        asyncio.create_task(replica_catalogue_refresh_loop())
+        _spawn_startup(replica_catalogue_refresh_loop())
         return
 
     async def seed_then_reconcile() -> None:
@@ -81,7 +104,7 @@ async def _connect_catalogue_store() -> None:
             # checks one bounded batch every interval; it never full-scans at boot.
             media_index.ensure_reconciliation_running(StreamBot, Var.BIN_CHANNEL)
 
-    asyncio.create_task(seed_then_reconcile())
+    _spawn_startup(seed_then_reconcile())
 
     async def run_migrations() -> None:
         # One-shot schema migrations, ledger-recorded so each runs exactly
@@ -96,7 +119,7 @@ async def _connect_catalogue_store() -> None:
         except Exception:
             logging.exception("migrations: startup run failed")
 
-    asyncio.create_task(run_migrations())
+    _spawn_startup(run_migrations())
 
 
 async def _photos_channel_reverify_loop() -> None:
@@ -252,23 +275,23 @@ async def start_services():
     await web.TCPSite(server, bind_address, Var.PORT).start()
     # The server is intentionally live before Mongo connects, so visitors get
     # a styled maintenance page rather than a platform-level connection error.
-    asyncio.create_task(_connect_catalogue_store())
+    _spawn_startup(_connect_catalogue_store())
     # Leader-only jobs: reconciliation, photo reverify/rescan and hub
     # warmup all mutate shared state (Mongo, BIN_CHANNEL pins) — running
     # them on every replica would duplicate work and race writes.
     if Var.IS_LEADER:
-        asyncio.create_task(utils.warm_hub_shelves())
+        _spawn_startup(utils.warm_hub_shelves())
         if Var.PHOTOS_ENABLED:
-            asyncio.create_task(_photos_channel_reverify_loop())
-            asyncio.create_task(_photos_boot_rescan())
-            asyncio.create_task(_photos_trash_sweep())
+            _spawn_startup(_photos_channel_reverify_loop())
+            _spawn_startup(_photos_boot_rescan())
+            _spawn_startup(_photos_trash_sweep())
             if Var.PHOTOS_PLACES:
-                asyncio.create_task(_photos_geo_backfill())
+                _spawn_startup(_photos_geo_backfill())
     hls_session.ensure_reaper_running()
     if Var.KEEP_ALIVE:
         print("------------------ Starting Keep Alive Service ------------------")
         print()
-        asyncio.create_task(utils.ping_server())
+        _spawn_startup(utils.ping_server())
     print("------------------------------ DONE ------------------------------")
     print()
     print("------------------------- Service Started -------------------------")

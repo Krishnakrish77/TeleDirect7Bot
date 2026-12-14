@@ -2288,10 +2288,29 @@ async def api_app_music_genres(request: web.Request) -> web.Response:
 
 @routes.get(r"/api/app/person/{slug:[a-z0-9][a-z0-9\-]*}")
 async def api_app_person(request: web.Request) -> web.Response:
+    # Person pages are pure catalogue reads — cache them like movie/series
+    # detail; invalidate_api_cache() fires on every catalogue mutation.
+    cache_key = f"person:{request.match_info['slug']}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        # Serve the pre-compressed bytes at cache-fill time so the gzip
+        # middleware skips re-compressing on every hit.
+        text, gz = cached
+        return web.Response(
+            body=gz,
+            content_type="application/json",
+            headers={
+                "Content-Encoding": "gzip",
+                "Vary": "Accept-Encoding",
+                "Cache-Control": "no-store",
+            },
+        )
     payload = _person_detail_payload(request.match_info["slug"])
     if payload is None:
         return _json({"error": "Person not found"}, status=404)
-    return _json(payload)
+    text = _json_dumps(payload)
+    _cache_set(cache_key, text)
+    return _json_text(text)
 
 
 def _parse_watch_key(key: str) -> tuple[str, int] | None:

@@ -63,6 +63,8 @@ async def _ensure_indexes() -> None:
         badges = db[_BADGES]
         await badges.create_index([("user_id", 1), ("cw_key", 1)], unique=True)
         await badges.create_index([("user_id", 1), ("title_slug", 1)])
+        # get_badges sorts by watched_at under the user filter.
+        await badges.create_index([("user_id", 1), ("watched_at", -1)])
         _indexed = True
     except Exception:
         logging.exception("wh_store: ensure_indexes failed")
@@ -173,8 +175,16 @@ def _badge_upsert_nowait(user_id: int, cw_key: str, title: str) -> None:
     asyncio.create_task(_write())
 
 
+_BADGE_READ_CAP = 5_000  # mirrors _EVENT_CAP: bounded per-request materialization
+
+
 async def get_badges(user_id: int) -> tuple[set[str], set[str], set[str]]:
-    """Return (cw_keys, title_slugs, series_slugs) of completed titles."""
+    """Return (cw_keys, title_slugs, series_slugs) of completed titles.
+
+    Badges outlive the history TTL with no count cap on write, so the read
+    is capped: badges beyond the cap (oldest first) only lose their
+    "Watched" marker — never any play-count or statistics data.
+    """
     await _ensure_indexes()
     db = _get_db()
     if db is None:
@@ -183,7 +193,7 @@ async def get_badges(user_id: int) -> tuple[set[str], set[str], set[str]]:
         docs = await db[_BADGES].find(
             {"user_id": user_id},
             projection={"cw_key": 1, "title_slug": 1, "series_slug": 1, "_id": 0},
-        ).to_list(length=0)
+        ).sort("watched_at", -1).to_list(length=_BADGE_READ_CAP)
         keys = {str(d["cw_key"]) for d in docs if d.get("cw_key")}
         slugs = {str(d["title_slug"]) for d in docs if d.get("title_slug")}
         series_slugs = {str(d["series_slug"]) for d in docs if d.get("series_slug")}
@@ -207,6 +217,7 @@ async def record_series_badge(user_id: int, series_key: str, title: str) -> None
         return
     try:
         from main.utils import rec_engine
+        now = datetime.now(timezone.utc)
         await db[_BADGES].update_one(
             {"user_id": user_id, "series_slug": series_key},
             {"$set": {
@@ -215,6 +226,7 @@ async def record_series_badge(user_id: int, series_key: str, title: str) -> None
                 "title_slug": rec_engine.normalize_title_key(title),
                 "series_slug": series_key,
                 "kind": "series",
+                "watched_at": now,
             }},
             upsert=True,
         )

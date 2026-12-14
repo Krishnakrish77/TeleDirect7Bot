@@ -136,6 +136,9 @@ class GetBadgesTest(unittest.TestCase):
             def find(self, q, projection=None):
                 return self
 
+            def sort(self, *args, **kwargs):
+                return self
+
             async def to_list(self, *args, **kwargs):
                 return [
                     {"cw_key": "h42", "title_slug": "kalki-2898-ad"},

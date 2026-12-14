@@ -40,6 +40,28 @@ def _conc_from_env(name: str, default: int) -> int:
     return max(1, min(n, 32))
 
 
+# Strong refs for fire-and-forget upload-pipeline tasks — a bare create_task
+# is GC-able mid-run and its exception invisible. An unobserved failure here
+# means a user's upload silently never lands in the catalogue; the callback
+# makes it a logged error instead.
+_background_tasks: set = set()
+
+
+def _spawn_tracked(coro) -> None:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    task.add_done_callback(_log_task_failure)
+
+
+def _log_task_failure(task) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logging.error("background task failed: %r", exc, exc_info=exc)
+
+
 _INDEX_CONCURRENCY = _conc_from_env("INDEX_CONCURRENCY", 3)
 _index_sem: Optional[asyncio.Semaphore] = None
 
@@ -233,7 +255,7 @@ async def _index_bin_message_impl(bot: Client, bin_msg: Message) -> None:
 def schedule_index(bot: Client, bin_msg: Message) -> None:
     """Fire-and-forget. Caller (the forward handlers) gets to reply with the
     stream link immediately while caption editing happens in the background."""
-    asyncio.create_task(index_bin_message(bot, bin_msg))
+    _spawn_tracked(index_bin_message(bot, bin_msg))
 
 
 def _subtitle_document(message: Message):
@@ -303,4 +325,4 @@ async def pair_subtitle(bin_msg: Message, source_msg: Optional[Message]) -> Opti
 def schedule_subtitle_pairing(bot: Client, bin_msg: Message,
                               source_msg: Optional[Message]) -> None:
     """Fire-and-forget background pairing for sidecar uploads."""
-    asyncio.create_task(pair_subtitle(bin_msg, source_msg))
+    _spawn_tracked(pair_subtitle(bin_msg, source_msg))
