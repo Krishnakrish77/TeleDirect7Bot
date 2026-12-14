@@ -202,10 +202,17 @@ def _get_admin_user(request: web.Request) -> Optional[dict]:
 
 
 def _require_session(request: web.Request) -> int:
-    """Backward-compat alias — returns the Telegram user_id or redirects."""
+    """Admin gate for every /admin handler (GET and POST alike).
+
+    Unauthenticated calls get 401, never a redirect: a 302 on a
+    state-changing POST turns a probing scanner into an accidental
+    request replayer (clients follow the redirect to the login page and
+    re-issue the write), and JSON callers cannot tell auth failure from
+    success. The SPA's fetch layer surfaces 401 as "sign in".
+    """
     user = _get_admin_user(request)
     if user is None:
-        raise web.HTTPFound("/admin")
+        raise web.HTTPUnauthorized(text="Sign in required")
     return user["sub"]
 
 
