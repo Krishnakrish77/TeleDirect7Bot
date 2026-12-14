@@ -157,21 +157,33 @@ export function SettingsPage() {
     if (target) target.scrollIntoView({ block: 'start' });
   }, [go]);
 
+  // Scroll-spy: pick the last section whose headline has crossed the upper
+  // third of the viewport. An IntersectionObserver band fails here because
+  // the page clamps at max scroll — the last section's top never reaches the
+  // band (scroll-margin holds it ~140px down), so it could never activate.
   useEffect(() => {
-    const sections = SECTIONS.map((section) => sectionRefs.current.get(section.id)).filter(
-      (el): el is HTMLElement => Boolean(el),
-    );
-    if (!sections.length || typeof IntersectionObserver !== 'function') return undefined;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) setActiveSection(entry.target.id);
-        }
-      },
-      { rootMargin: '-25% 0px -65% 0px' },
-    );
-    sections.forEach((section) => observer.observe(section));
-    return () => observer.disconnect();
+    const measure = () => {
+      const line = window.innerHeight * 0.35;
+      let current = SECTIONS[0].id;
+      for (const { id } of SECTIONS) {
+        const el = sectionRefs.current.get(id);
+        if (!el) continue;
+        if (el.getBoundingClientRect().top <= line) current = id;
+      }
+      // At (or near) the bottom of the page the last section is as far as the
+      // scroll can show it — activate it regardless of the headline line.
+      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) {
+        current = SECTIONS[SECTIONS.length - 1].id;
+      }
+      setActiveSection(current);
+    };
+    measure();
+    window.addEventListener('scroll', measure, { passive: true });
+    window.addEventListener('resize', measure);
+    return () => {
+      window.removeEventListener('scroll', measure);
+      window.removeEventListener('resize', measure);
+    };
   }, []);
 
   const dirty = JSON.stringify(settings) !== JSON.stringify(SETTINGS_DEFAULTS);

@@ -15511,6 +15511,7 @@ a.photos-lb-btn { text-decoration: none; }
 .settings-row-title { margin: 0; font-weight: 600; font-size: 0.95rem; }
 .settings-row-description { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.84rem; line-height: 1.45; }
 .settings-toggle {
+  display: inline-flex; align-items: center; justify-content: flex-start;
   flex: 0 0 auto; width: 46px; height: 26px; padding: 2px; border: 1px solid var(--line-strong);
   border-radius: 999px; background: var(--bg-soft); cursor: pointer; position: relative;
 }
@@ -15520,6 +15521,7 @@ a.photos-lb-btn { text-decoration: none; }
 }
 .settings-toggle.is-on { border-color: var(--brand); background: var(--brand-soft); }
 .settings-toggle.is-on .settings-toggle-knob { background: var(--brand); transform: translateX(20px); }
+.settings-toggle:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .settings-choices { display: flex; gap: 0.5rem; margin-top: 0.6rem; flex-wrap: wrap; }
 .settings-choice {
   display: grid; gap: 0.1rem; padding: 0.5rem 0.8rem; border: 1px solid var(--line-strong);
