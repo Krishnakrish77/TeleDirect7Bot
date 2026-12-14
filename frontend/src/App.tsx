@@ -198,19 +198,6 @@ function App() {
   const audioRef = useRef(audio);
   audioRef.current = audio;
 
-  useEffect(() => {
-    const root = document.documentElement;
-    if (artColor) {
-      root.style.setProperty('--art-r', String(artColor[0]));
-      root.style.setProperty('--art-g', String(artColor[1]));
-      root.style.setProperty('--art-b', String(artColor[2]));
-    } else {
-      root.style.removeProperty('--art-r');
-      root.style.removeProperty('--art-g');
-      root.style.removeProperty('--art-b');
-    }
-  }, [artColor]);
-
   const [signInOpen, setSignInOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
@@ -410,6 +397,19 @@ function App() {
       ? currentHubData.heroes[0]?.backdropUrl || null
       : null);
   const artColor = useArtColor(ambienceOn ? ambienceSource : null);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (artColor) {
+      root.style.setProperty('--art-r', String(artColor[0]));
+      root.style.setProperty('--art-g', String(artColor[1]));
+      root.style.setProperty('--art-b', String(artColor[2]));
+    } else {
+      root.style.removeProperty('--art-r');
+      root.style.removeProperty('--art-g');
+      root.style.removeProperty('--art-b');
+    }
+  }, [artColor]);
   const sortedHomeShelves = useMemo(
     () => currentHubData?.mode === 'shelves' ? budgetHomeShelves(currentHubData.shelves, currentHubData.homeShelfLimit) : [],
     [currentHubData],

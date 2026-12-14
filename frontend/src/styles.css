@@ -15476,3 +15476,99 @@ a.photos-lb-btn { text-decoration: none; }
 }
 .photos-map-preview img { border-radius: 4px; max-width: 100%; }
 .photos-menu-danger { color: #f87171; }
+
+/* ── Settings page ────────────────────────────────────────────────────── */
+.settings-page { padding-top: 1.5rem; }
+.settings-wrap { width: min(72rem, 100%); margin: 0 auto; padding: 0 1rem; }
+.settings-header h1 { margin: 0; font-size: clamp(1.6rem, 3vw, 2.2rem); }
+.settings-header p { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.9rem; }
+.settings-layout { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 1.5rem; margin-top: 1.5rem; }
+.settings-nav { display: flex; flex-direction: column; gap: 0.2rem; position: sticky; top: 128px; align-self: start; }
+.settings-nav a {
+  padding: 0.45rem 0.7rem; border-radius: 8px; color: var(--muted);
+  font-size: 0.9rem; font-weight: 600;
+}
+.settings-nav a:hover, .settings-nav a:focus-visible { background: var(--bg-soft); color: var(--text); outline: none; }
+.settings-nav a[aria-current="true"] { background: var(--brand-soft); color: var(--text); }
+.settings-reset {
+  margin-top: 0.6rem; padding: 0.45rem 0.7rem; border: 1px solid var(--line-strong); border-radius: 8px;
+  background: transparent; color: var(--rose); font-size: 0.85rem; font-weight: 600; text-align: left; cursor: pointer;
+}
+.settings-reset:hover, .settings-reset:focus-visible { border-color: var(--rose); outline: none; }
+.settings-section { scroll-margin-top: 140px; }
+.settings-section h2 { margin: 1.4rem 0 0.6rem; font-size: 1rem; color: var(--muted); font-weight: 700; }
+.settings-card {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+  overflow: hidden;
+}
+.settings-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 0.85rem 1rem;
+}
+.settings-row + .settings-row { border-top: 1px solid var(--line); }
+.settings-row.is-stack { flex-direction: column; align-items: stretch; }
+.settings-row-copy { min-width: 0; }
+.settings-row-title { margin: 0; font-weight: 600; font-size: 0.95rem; }
+.settings-row-description { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.84rem; line-height: 1.45; }
+.settings-toggle {
+  flex: 0 0 auto; width: 46px; height: 26px; padding: 2px; border: 1px solid var(--line-strong);
+  border-radius: 999px; background: var(--bg-soft); cursor: pointer; position: relative;
+}
+.settings-toggle .settings-toggle-knob {
+  display: block; width: 20px; height: 20px; border-radius: 50%; background: var(--muted);
+  transition: transform 0.18s ease, background-color 0.18s ease;
+}
+.settings-toggle.is-on { border-color: var(--brand); background: var(--brand-soft); }
+.settings-toggle.is-on .settings-toggle-knob { background: var(--brand); transform: translateX(20px); }
+.settings-choices { display: flex; gap: 0.5rem; margin-top: 0.6rem; flex-wrap: wrap; }
+.settings-choice {
+  display: grid; gap: 0.1rem; padding: 0.5rem 0.8rem; border: 1px solid var(--line-strong);
+  border-radius: 10px; background: var(--bg-soft); color: var(--text); cursor: pointer; text-align: left;
+}
+.settings-choice b { font-size: 0.88rem; }
+.settings-choice small { color: var(--muted); font-size: 0.75rem; }
+.settings-choice.is-on { border-color: var(--brand); background: var(--brand-soft); }
+.settings-choice:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.settings-footnote { margin: 1.2rem 0 2rem; color: var(--dim); font-size: 0.8rem; }
+@media (max-width: 680px) {
+  .settings-layout { grid-template-columns: 1fr; }
+  .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }
+}
+
+/* ── Keyboard shortcuts (video options menu) ──────────────────────────── */
+.video-menu-shortcuts {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem;
+  padding: 0.6rem 0.75rem; border-top: 1px solid var(--line);
+  color: var(--muted); font-size: 0.78rem;
+}
+.video-menu-shortcuts span { font-weight: 700; color: var(--text); margin-right: 0.25rem; }
+.video-menu-shortcuts kbd {
+  display: inline-block; min-width: 1.4em; padding: 0.05rem 0.35rem;
+  border: 1px solid var(--line-strong); border-radius: 5px; background: var(--bg-soft);
+  color: var(--text); font: 700 0.72rem/1.4 ui-monospace, monospace; text-align: center;
+}
+
+/* ── Ambient mode screensaver ─────────────────────────────────────────── */
+.ambient-screensaver {
+  position: fixed; inset: 0; z-index: 80; overflow: hidden; background: #08090b;
+  animation: ambient-fade-in 1.2s ease both;
+}
+@keyframes ambient-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.ambient-art {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  opacity: 0; transition: opacity 1.6s ease;
+}
+.ambient-art.is-current { opacity: 0.55; }
+.ambient-clock {
+  position: absolute; left: clamp(1.5rem, 6vw, 5rem); bottom: clamp(2rem, 8vh, 5rem);
+  display: grid; gap: 0.3rem; color: #fff; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.65);
+}
+.ambient-clock strong { font-size: clamp(3.5rem, 10vw, 7rem); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.ambient-clock span { font-size: clamp(1rem, 2.4vw, 1.4rem); color: rgba(255, 255, 255, 0.82); }
+@media (prefers-reduced-motion: reduce) {
+  .ambient-screensaver { animation: none; }
+  .ambient-art { transition: none; }
+}
