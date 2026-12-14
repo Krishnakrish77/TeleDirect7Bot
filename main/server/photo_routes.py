@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import math
+import os
 import re
 import time
 import weakref
@@ -918,6 +919,15 @@ def _inline_disposition(file_name: str) -> str:
 # ── Upload ────────────────────────────────────────────────────────────────
 
 
+# Each in-flight /api/photos/upload request buffers one file of up to
+# PHOTOS_UPLOAD_MAX_FILE (200 MB default) in RAM. Without a cap, N
+# concurrent authenticated requests pin N × 200 MB — a trivial DoS on a
+# 512 MB free-tier host. Bound concurrency instead; queued requests just
+# wait their turn.
+_UPLOAD_CONCURRENCY = max(1, int(os.environ.get("PHOTOS_UPLOAD_CONCURRENCY", "2") or 2))
+_upload_slots = asyncio.Semaphore(_UPLOAD_CONCURRENCY)
+
+
 @routes.post("/api/photos/upload")
 async def photos_upload(request: web.Request) -> web.Response:
     disabled = _photos_disabled()
@@ -932,6 +942,17 @@ async def photos_upload(request: web.Request) -> web.Response:
     count = await photo_store.count_photos(user_id)
 
     bot = multi_clients.get(0) or StreamBot
+    # Acquire before reading any body: the multipart stream cannot be paused,
+    # so queuing requests hold their connection open but buffer nothing.
+    await _upload_slots.acquire()
+    try:
+        return await _photos_upload_body(request, user_id, channel_id, count, bot)
+    finally:
+        _upload_slots.release()
+
+
+async def _photos_upload_body(request: web.Request, user_id: int,
+                              channel_id: int, count: int, bot) -> web.Response:
     reader = await request.multipart()
     results = []
     sent = 0
