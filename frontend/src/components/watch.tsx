@@ -1,6 +1,6 @@
 import { type CSSProperties, DragEvent, MouseEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { attachUserSubtitle, deleteContinueEntry, fetchAudioTracks, fetchContinueMap, fetchSubtitles, fetchWatch, recordWatchHistory, saveContinueEntry, searchUserSubtitles } from '../api';
-import { CaptionsIcon, CheckIcon, ChevronRightIcon, DownloadIcon, FilmIcon, HeartIcon, ListIcon, ListPlusIcon, MaximizeIcon, MoreVerticalIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SearchIcon, ShareIcon, ShuffleIcon, SkipBackIcon, SkipForwardIcon, VolumeIcon, XIcon } from '../icons';
+import { CaptionsIcon, CheckIcon, ChevronRightIcon, DownloadIcon, FilmIcon, HeartIcon, InfoIcon, ListIcon, ListPlusIcon, MaximizeIcon, MoreVerticalIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SearchIcon, ShareIcon, ShuffleIcon, SkipBackIcon, SkipForwardIcon, VolumeIcon, XIcon } from '../icons';
 import { formatClock, RESTORE_AUDIO_MEDIA_SESSION_EVENT, type AudioPlayerHandle, type PlayerState } from '../hooks/audio';
 import type { AudioTrackOption, SubtitleSearchResult, SubtitleTrack, WatchResponse, WatchTrack, WatchVideo } from '../types';
 import { ErrorPanel, LoadingRows } from './common';
@@ -869,6 +869,7 @@ function VideoWatchPage({
   const [toast, setToast] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [episodesOpen, setEpisodesOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [stillWatchingPrompt, setStillWatchingPrompt] = useState(false);
@@ -937,7 +938,7 @@ function VideoWatchPage({
   }, [chapters, currentTime]);
   const displaySubtitle = video.subtitle && video.subtitle !== video.quality ? video.subtitle : '';
   const shellClass = [
-    controlsVisible || menuOpen || episodesOpen || subtitleSearchOpen || stillWatchingPrompt ? 'video-shell controls-visible' : 'video-shell controls-hidden',
+    controlsVisible || menuOpen || episodesOpen || subtitleSearchOpen || shortcutsOpen || stillWatchingPrompt ? 'video-shell controls-visible' : 'video-shell controls-hidden',
     video.knownUnplayable ? 'video-unplayable' : '',
   ].filter(Boolean).join(' ');
 
@@ -1249,14 +1250,14 @@ function VideoWatchPage({
   }, []);
 
   useEffect(() => {
-    if (!playing || menuOpen || episodesOpen || subtitleSearchOpen || error || showNext || stillWatchingPrompt) {
+    if (!playing || menuOpen || episodesOpen || subtitleSearchOpen || shortcutsOpen || error || showNext || stillWatchingPrompt) {
       clearControlsTimer();
       setControlsVisible(true);
       return undefined;
     }
     scheduleControlsHide();
     return clearControlsTimer;
-  }, [clearControlsTimer, episodesOpen, error, menuOpen, playing, scheduleControlsHide, showNext, stillWatchingPrompt, subtitleSearchOpen]);
+  }, [clearControlsTimer, episodesOpen, error, menuOpen, playing, scheduleControlsHide, shortcutsOpen, showNext, stillWatchingPrompt, subtitleSearchOpen]);
 
   useEffect(() => {
     clearStillWatchingTimer();
@@ -2044,6 +2045,15 @@ function VideoWatchPage({
         return;
       }
 
+      // The shortcuts overlay is modal: it owns the keyboard before the
+      // focus-target guard, so Escape dismisses it even when the closed
+      // focus rests on its own Close button.
+      if (shortcutsOpen) {
+        event.preventDefault();
+        setShortcutsOpen(false);
+        return;
+      }
+
       const target = event.target as HTMLElement | null;
       const tagName = target?.tagName;
       if (target?.isContentEditable || tagName === 'INPUT' || tagName === 'SELECT' || tagName === 'TEXTAREA' || tagName === 'BUTTON') {
@@ -2079,7 +2089,7 @@ function VideoWatchPage({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [noteStillWatchingActivity, pauseVideo, playNextEpisode, playVideo, seekVideo, seekVideoBy, settings.keyboardShortcuts, toggleCaptions, toggleFullscreen, toggleVideo]);
+  }, [noteStillWatchingActivity, pauseVideo, playNextEpisode, playVideo, seekVideo, seekVideoBy, settings.keyboardShortcuts, shortcutsOpen, toggleCaptions, toggleFullscreen, toggleVideo]);
 
   useEffect(() => () => {
     if (clickTimerRef.current !== null) window.clearTimeout(clickTimerRef.current);
@@ -2308,6 +2318,46 @@ function VideoWatchPage({
 
         {toast && <div className="gesture-toast">{toast}</div>}
 
+        {shortcutsOpen && (
+          <div
+            className="shortcuts-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Keyboard shortcuts"
+            onClick={() => setShortcutsOpen(false)}
+          >
+            <div className="shortcuts-panel" onClick={(event) => event.stopPropagation()}>
+              <header>
+                <h2>Keyboard shortcuts</h2>
+                <Button type="button" variant="ghost" size="icon" className="icon-button" onClick={() => setShortcutsOpen(false)} aria-label="Close shortcuts">
+                  <XIcon />
+                </Button>
+              </header>
+              <dl className="shortcuts-list">
+                {[
+                  ['Space / K', 'Play or pause'],
+                  ['J / L', 'Back / forward 10 seconds'],
+                  ['← / →', 'Seek 5 seconds'],
+                  ['M', 'Mute'],
+                  ['F', 'Fullscreen'],
+                  ['C', 'Captions'],
+                  ['Esc', 'Close menus'],
+                ].map(([keys, action]) => (
+                  <div className="shortcuts-row" key={keys}>
+                    <dt>
+                      {keys.split(' / ').map((key, index) => (
+                        <span key={key}>{index > 0 && ' / '}<kbd>{key}</kbd></span>
+                      ))}
+                    </dt>
+                    <dd>{action}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="shortcuts-foot">Press any key to dismiss.</p>
+            </div>
+          </div>
+        )}
+
         {stillWatchingPrompt && (
           <div className="still-watching-overlay" role="dialog" aria-modal="true" aria-labelledby="still-watching-title">
             <div className="still-watching-panel">
@@ -2470,6 +2520,19 @@ function VideoWatchPage({
           <Button type="button" variant="ghost" size="icon" className="video-control-button video-pip-control" onClick={togglePip} aria-label="Picture in picture">
             <PictureInPictureIcon />
           </Button>
+          {settings.keyboardShortcuts && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={shortcutsOpen ? 'video-control-button active' : 'video-control-button'}
+              onClick={() => setShortcutsOpen((open) => !open)}
+              aria-label="Keyboard shortcuts"
+              aria-expanded={shortcutsOpen}
+            >
+              <InfoIcon />
+            </Button>
+          )}
           {video.episodeNavigator && (
             <Button
               type="button"
@@ -2552,12 +2615,6 @@ function VideoWatchPage({
                 aria-label="Video volume"
               />
             </label>
-            {settings.keyboardShortcuts && (
-              <div className="video-menu-shortcuts" role="group" aria-label="Keyboard shortcuts">
-                <span>Shortcuts</span>
-                <kbd>Space</kbd> play · <kbd>J</kbd>/<kbd>L</kbd> ±10s · <kbd>←</kbd>/<kbd>→</kbd> ±5s · <kbd>M</kbd> mute · <kbd>F</kbd> fullscreen · <kbd>C</kbd> captions
-              </div>
-            )}
             <Button type="button" variant="ghost" size="sm" className="video-menu-row" role="menuitem" onClick={() => subInputRef.current?.click()}>
               <span>Load subtitles</span>
               <strong>SRT/VTT</strong>

@@ -1536,3 +1536,36 @@ describe('WatchPage audio player', () => {
     expect(screen.getByRole('button', { name: 'Share' })).toBeTruthy();
   });
 });
+
+describe('shortcuts overlay', () => {
+  it('opens from the info button and closes on Escape even with focus on its close button', async () => {
+    const view = renderWatchPage(makeVideo());
+    await screen.findByRole('heading', { name: 'Pilot' });
+    fireEvent.click(screen.getByLabelText('More video options'));
+    fireEvent.click(screen.getByLabelText('More video options')); // close the menu
+    await act(async () => {});
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard shortcuts' }));
+    expect(screen.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeTruthy();
+    expect(screen.getByText('Play or pause')).toBeTruthy();
+    expect(screen.getByText('Back / forward 10 seconds')).toBeTruthy();
+
+    // Focus lands on the panel's close button; Escape must still dismiss.
+    (view.container.querySelector('.shortcuts-panel .icon-button') as HTMLElement).focus();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).toBeNull();
+  });
+
+  it('does not hijack playback keys while the overlay is closed', async () => {
+    const view = renderWatchPage(makeVideo());
+    await screen.findByRole('heading', { name: 'Pilot' });
+    fireEvent.click(screen.getByLabelText('More video options'));
+    fireEvent.click(screen.getByLabelText('More video options')); // close the menu
+    await act(async () => {});
+
+    // 'c' toggles captions, not the overlay
+    fireEvent.keyDown(window, { key: 'c' });
+    expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Video options' })).toBeNull();
+  });
+});
