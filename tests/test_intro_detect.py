@@ -130,14 +130,19 @@ class FingerprintPipelineTest(unittest.TestCase):
     COMPRESSED_PAYLOAD = "AQAAC0mUaEkSRZEKAAAAAA"
 
     def _stub_fpcalc(self, cmd, **_kwargs):
+        # Two-process contract: ffmpeg produces the wav bytes (ignored here),
+        # fpcalc emits the fingerprint on stdout — compressed unless -raw.
         class R:
             returncode = 0
-            stdout = (
-                f"FINGERPRINT={self.RAW_PAYLOAD}"
-                if "-raw" in cmd else f"FINGERPRINT={self.COMPRESSED_PAYLOAD}"
-            ).encode()
 
-        return R()
+            def __init__(self, stdout: bytes):
+                self.stdout = stdout
+                self.stderr = b""
+
+        if cmd[0] == "ffmpeg":
+            return R(b"\x00\x00fake wav")
+        payload = self.RAW_PAYLOAD if "-raw" in cmd else self.COMPRESSED_PAYLOAD
+        return R(f"FINGERPRINT={payload}".encode())
 
     def test_fingerprint_sync_requests_and_parses_raw_points(self):
         item = make_item(7, episode=1)
@@ -167,7 +172,7 @@ class SnapEndToSilenceTest(unittest.TestCase):
         )
         return patch.object(
             intro_detect.subprocess, "run",
-            return_value=SimpleNamespace(stdout=out, returncode=0),
+            return_value=SimpleNamespace(stdout="", stderr=out, returncode=0),
         )
 
     def test_silence_inside_window_snaps_to_it(self):

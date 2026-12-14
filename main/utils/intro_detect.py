@@ -253,17 +253,22 @@ def _snap_end_to_silence(stream_url: str, approx_end: float) -> float:
     theme music straight into dialogue.
     """
     search_start = max(0.0, approx_end - _SNAP_INWARD_SECONDS)
-    cmd = (
-        f'ffmpeg -hide_banner -nostats -ss {search_start:.2f} '
-        f'-t {approx_end + _SNAP_OUTWARD_SECONDS - search_start:.2f} '
-        f'-i "{stream_url}" '
-        f'-af "silencedetect=noise={_SILENCE_NOISE_DB}dB:d={_SILENCE_MIN_SECONDS}" '
-        f"-f null - 2>&1"
-    )
+    scan_duration = approx_end + _SNAP_OUTWARD_SECONDS - search_start
+    # argv list, never shell=True: stream_url is server-derived (loopback
+    # hash+id) but quoting rules are one bug away from command injection.
+    cmd = [
+        "ffmpeg", "-hide_banner", "-nostats",
+        "-ss", f"{search_start:.2f}",
+        "-t", f"{scan_duration:.2f}",
+        "-i", stream_url,
+        "-af", f"silencedetect=noise={_SILENCE_NOISE_DB}dB:d={_SILENCE_MIN_SECONDS}",
+        "-f", "null", "-",
+    ]
     try:
-        out = subprocess.run(
-            cmd, shell=True, capture_output=True, text=True, timeout=60,
-        ).stdout
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=60,
+        )
+        out = proc.stderr
     except Exception:
         log.exception("intro: silence scan failed; keeping the matched intro end")
         return approx_end
@@ -299,16 +304,27 @@ def _fingerprint_sync(item) -> List[int]:
             pass
     stream_url = internal_stream_url(item.secure_hash, item.message_id)
     window = int(_fingerprint_window_seconds(item))
+    # Two argv-list subprocesses (never shell=True) — the old ffmpeg|fpcalc
+    # shell pipe was the only shell-exec path in the codebase.
     # -raw is required: the default fpcalc output is a compressed bit-packed
     # encoding, not the uint32 point array the matcher (and POINT_SECONDS)
     # assume.
-    cmd = (
-        f'ffmpeg -hide_banner -loglevel error -i "{stream_url}" '
-        f"-t {window} -ac 2 -ar 44100 -f wav - | "
-        f"{_FPCALC} -raw -length {window} -"
-    )
-    proc = subprocess.run(cmd, shell=True, capture_output=True, timeout=_FP_TIMEOUT_SECONDS)
-    if proc.returncode != 0:
+    wav_cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-i", stream_url,
+        "-t", str(window), "-ac", "2", "-ar", "44100", "-f", "wav", "-",
+    ]
+    fpcalc_cmd = [_FPCALC, "-raw", "-length", str(window), "-"]
+    try:
+        wav_proc = subprocess.run(wav_cmd, capture_output=True, timeout=_FP_TIMEOUT_SECONDS)
+        # Feed ffmpeg's wav bytes to fpcalc via stdin instead of a shell pipe.
+        proc = subprocess.run(
+            fpcalc_cmd, input=wav_proc.stdout, capture_output=True,
+            timeout=_FP_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"fpcalc timed out for bin:{item.message_id}")
+    if wav_proc.returncode != 0:
         raise RuntimeError(f"fpcalc failed for bin:{item.message_id}")
     fp_line = next(
         (l for l in proc.stdout.decode(errors="replace").splitlines() if l.startswith("FINGERPRINT=")),
