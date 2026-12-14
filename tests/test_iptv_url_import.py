@@ -141,5 +141,61 @@ class IptvUrlImportTest(unittest.TestCase):
         self.assertIn("other.example.test", _channel_hosts["news"])
 
 
+class StreamHostPersistenceTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._hosts_backup = dict(_channel_hosts)
+        _channel_hosts.clear()
+        iptv_routes_module._host_persist_pending.clear()
+        iptv_routes_module._CHANNEL_HOSTS_CACHE.clear()
+
+    def tearDown(self):
+        _channel_hosts.clear()
+        _channel_hosts.update(self._hosts_backup)
+        iptv_routes_module._host_persist_pending.clear()
+        iptv_routes_module._CHANNEL_HOSTS_CACHE.clear()
+
+    async def test_learned_hosts_are_queued_for_persist_and_merged(self):
+        from unittest.mock import patch
+        merged = []
+
+        async def fake_merge(cid, hosts):
+            merged.append((cid, sorted(hosts)))
+            return True
+
+        _rewrite_m3u_proxy_urls(
+            "#EXTM3U\nhttps://cdn.example.test/a.ts\nhttps://new.example.test/b.ts\n",
+            channel_id="ch1",
+            playlist_url="https://cdn.example.test/live.m3u8",
+            source_url="https://cdn.example.test/live.m3u8",
+        )
+        self.assertIn("ch1", iptv_routes_module._host_persist_pending)
+        with patch.object(iptv_routes_module.iptv_store, "merge_stream_hosts", fake_merge):
+            await iptv_routes_module._flush_channel_hosts()
+        self.assertIn(("ch1", ["cdn.example.test", "new.example.test"]), merged)
+        self.assertNotIn("ch1", iptv_routes_module._host_persist_pending)
+
+    async def test_proxy_check_falls_back_to_persisted_hosts(self):
+        from unittest.mock import patch
+
+        async def fake_get_stream_hosts(cid):
+            return ["persisted.example.test"]
+
+        # No in-memory set for this channel — the route would deny everything
+        # after a replica restart without the persisted fallback. Hydrate
+        # exactly as live_tv_stream does on a denied first check.
+        with patch.object(iptv_routes_module.iptv_store, "get_stream_hosts", fake_get_stream_hosts):
+            await iptv_routes_module._load_channel_hosts("ch2")
+            allowed = iptv_routes_module._channel_host_allowed(
+                "ch2", "https://persisted.example.test/live/seg1.ts")
+            denied = iptv_routes_module._channel_host_allowed(
+                "ch2", "https://evil.example.test/seg.ts")
+        self.assertTrue(allowed)
+        self.assertFalse(denied)
+
+    async def test_unknown_channel_denies_by_default(self):
+        self.assertFalse(iptv_routes_module._channel_host_allowed(
+            "ghost", "https://whatever.example.test/seg.ts"))
+
+
 if __name__ == "__main__":
     unittest.main()

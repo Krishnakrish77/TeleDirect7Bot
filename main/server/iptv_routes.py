@@ -401,8 +401,12 @@ def _stream_request_headers(raw_headers: dict | None) -> dict[str, str]:
 # Hosts seen in each channel's own manifests — the ?url= subresource proxy
 # only fetches from these (an open relay to arbitrary hosts would be an
 # SSRF/abuse hazard; the manifest chain defines the channel's legit CDNs).
+# In-memory hot set; the durable copy lives on the channel document
+# (iptv_store.stream_hosts) so the allowlist survives restarts/replicas and
+# cannot be silently retrained by an attacker after a deploy.
 _CHANNEL_SUBRESOURCE_HOSTS: dict[str, set[str]] = {}
 _CHANNEL_HOSTS_MAX = 64
+_host_persist_pending: set[str] = set()
 
 
 def _remember_channel_host(channel_id: str, absolute_url: str) -> None:
@@ -413,19 +417,57 @@ def _remember_channel_host(channel_id: str, absolute_url: str) -> None:
     if not host:
         return
     hosts = _CHANNEL_SUBRESOURCE_HOSTS.setdefault(channel_id, set())
-    if host not in hosts and len(hosts) < _CHANNEL_HOSTS_MAX:
-        hosts.add(host)
+    if host in hosts:
+        return
+    if len(hosts) >= _CHANNEL_HOSTS_MAX:
+        return
+    hosts.add(host)
+    # Persist lazily: one store write per playback session, not per segment.
+    _host_persist_pending.add(channel_id)
+
+
+async def _flush_channel_hosts() -> None:
+    """Persist hosts learned since the last flush (best-effort)."""
+    if not _host_persist_pending:
+        return
+    pending = list(_host_persist_pending)
+    _host_persist_pending.clear()
+    for channel_id in pending:
+        hosts = _CHANNEL_SUBRESOURCE_HOSTS.get(channel_id) or set()
+        await iptv_store.merge_stream_hosts(channel_id, hosts)
 
 
 def _channel_host_allowed(channel_id: str, absolute_url: str) -> bool:
     hosts = _CHANNEL_SUBRESOURCE_HOSTS.get(channel_id)
-    if hosts is None:
-        return False  # never rewrote this channel: no subresource proxying
     try:
         host = (urlparse(absolute_url).hostname or "").lower()
     except ValueError:
         return False
-    return host in hosts
+    if not host:
+        return False
+    if hosts is not None:
+        return host in hosts
+    # No in-memory set: fall back to the persisted allowlist. (Deny-by-
+    # default still applies when the channel has never rewritten a manifest.)
+    channel_hosts = _CHANNEL_HOSTS_CACHE.get(channel_id)
+    if channel_hosts is None:
+        return False
+    return host in channel_hosts
+
+
+# Persisted allowlists hydrated on demand; a None entry means "looked up,
+# channel unknown / has no learned hosts" so we don't re-query every segment.
+_CHANNEL_HOSTS_CACHE: dict[str, set[str] | None] = {}
+
+
+async def _load_channel_hosts(channel_id: str) -> None:
+    if channel_id in _CHANNEL_HOSTS_CACHE:
+        return
+    learned = await iptv_store.get_stream_hosts(channel_id)
+    _CHANNEL_HOSTS_CACHE[channel_id] = set(learned) if learned else None
+    # Also warm the in-memory learning set so future rewrites merge into it.
+    if learned:
+        _CHANNEL_SUBRESOURCE_HOSTS[channel_id] = set(learned)
 
 
 def _proxied_hls_uri(channel_id: str, playlist_url: str, source_url: str, uri: str) -> str:
@@ -900,9 +942,16 @@ async def live_tv_stream(request: web.Request) -> web.StreamResponse:
     except ValueError as exc:
         return web.Response(text=str(exc), status=400)
     if requested_url != source_url and not _same_origin_url(source_url, target_url) and not _channel_host_allowed(channel["id"], target_url):
-        return web.Response(text="Stream subresources must stay on the configured channel origin", status=400)
+        # Hydrate the persisted allowlist once, then re-check — a replica
+        # after restart would otherwise deny until a manifest rewrite warms it.
+        await _load_channel_hosts(channel["id"])
+        if not _channel_host_allowed(channel["id"], target_url):
+            return web.Response(text="Stream subresources must stay on the configured channel origin", status=400)
     try:
-        return await _proxy_channel_stream(request, channel, target_url)
+        response = await _proxy_channel_stream(request, channel, target_url)
+        # Manifest rewrites may have learned new hosts — persist them.
+        await _flush_channel_hosts()
+        return response
     except ValueError as exc:
         return web.Response(text=str(exc), status=400)
     except (aiohttp.ClientError, TimeoutError) as exc:

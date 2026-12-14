@@ -123,6 +123,25 @@ def _normalise_channel(raw: dict, existing: dict | None = None) -> dict:
     )
     if not isinstance(stream_headers, dict):
         stream_headers = {}
+    # Hostnames the manifest chain has actually referenced for this channel
+    # (see iptv_routes._remember_channel_host). Persisted so the proxy's
+    # subresource allowlist survives restarts and replicas instead of being
+    # retrained from scratch after every deploy. Lowercase hostnames only.
+    stream_hosts = _first_present(
+        raw,
+        "stream_hosts",
+        "streamHosts",
+        default=(existing or {}).get("stream_hosts", []),
+    )
+    if not isinstance(stream_hosts, list):
+        stream_hosts = []
+    clean_hosts: list[str] = []
+    for _host in stream_hosts:
+        _h = _clean(_host, 253).lower()
+        # Bare hostname only — scheme/port/path would widen the check.
+        if _h and "." in _h and "/" not in _h and ":" not in _h and _h not in clean_hosts:
+            clean_hosts.append(_h)
+    clean_hosts = clean_hosts[:64]
     try:
         sort_order = int(raw.get("sort_order") if raw.get("sort_order") is not None else raw.get("sortOrder") or 0)
     except (TypeError, ValueError):
@@ -142,6 +161,7 @@ def _normalise_channel(raw: dict, existing: dict | None = None) -> dict:
         "attrs": {str(k): _clean(v, 1000) for k, v in attrs.items()},
         "extras": [_clean(value, 1000) for value in extras if _clean(value)],
         "stream_headers": {str(k): _clean(v, 1000) for k, v in stream_headers.items()},
+        "stream_hosts": clean_hosts,
         "enabled": bool(enabled),
         "sort_order": sort_order,
         "created_at": float((existing or {}).get("created_at") or now),
@@ -162,6 +182,8 @@ def _public_channel(channel: dict) -> dict:
         "attrs": channel.get("attrs", {}),
         "extras": channel.get("extras", []),
         "streamHeaders": channel.get("stream_headers", {}),
+        # stream_hosts deliberately omitted: it is server-internal proxy
+        # state, not something any client needs.
         "enabled": bool(channel.get("enabled", True)),
         "sortOrder": int(channel.get("sort_order", 0) or 0),
         "createdAt": float(channel.get("created_at", 0) or 0),
@@ -333,6 +355,98 @@ async def save_channel(raw: dict) -> tuple[bool, dict | None, str]:
         _channels[channel["channel_id"]] = channel
         _persist_json_unlocked()
         return True, _public_channel(channel), ""
+
+
+async def merge_stream_hosts(channel_id: str, hosts) -> bool:
+    """Persist hostnames learned from a channel's manifest chain.
+
+    Best-effort: a failed merge only costs the proxy its persisted
+    allowlist (it retrains from live manifests); it must never break
+    playback, so exceptions are logged and swallowed.
+    """
+    channel_id = _clean(channel_id, 64)
+    if not channel_id:
+        return False
+    clean: list[str] = []
+    for host in hosts:
+        h = _clean(host, 253).lower()
+        if h and "." in h and "/" not in h and ":" not in h and h not in clean:
+            clean.append(h)
+    if not clean:
+        return True
+    try:
+        await db_add_stream_hosts(channel_id, clean)
+        return True
+    except Exception:
+        logging.exception("iptv_store: merge_stream_hosts failed id=%s", channel_id)
+        return False
+
+
+async def db_add_stream_hosts(channel_id: str, hosts: list[str]) -> None:
+    """Merge learned hostnames into the persisted channel doc (both backends)."""
+    db = _get_db()
+    if db is not None:
+        await db["iptv_channels"].update_one(
+            {"channel_id": channel_id},
+            {
+                "$addToSet": {"stream_hosts": {"$each": hosts}},
+                # Re-clamp in case a channel crept past the cap across versions.
+                "$set": {"updated_at": _now()},
+            },
+        )
+        # Mongo cannot $slice after $addToSet in one statement; clamp with a
+        # follow-up pipeline update when the array gets large.
+        try:
+            await db["iptv_channels"].update_one(
+                {"channel_id": channel_id, "stream_hosts.64": {"$exists": True}},
+                [{"$set": {"stream_hosts": {"$slice": ["$stream_hosts", -64]}}}],
+            )
+        except Exception:
+            logging.exception("iptv_store: stream_hosts clamp failed id=%s", channel_id)
+        return
+
+    async with _lock:
+        await _load_json_unlocked()
+        channel = _channels.get(channel_id)
+        if channel is None:
+            return
+        merged = list(channel.get("stream_hosts") or [])
+        changed = False
+        for host in hosts:
+            if host not in merged:
+                merged.append(host)
+                changed = True
+        if changed:
+            channel["stream_hosts"] = merged[-64:]
+            _persist_json_unlocked()
+
+
+async def get_stream_hosts(channel_id: str) -> list[str]:
+    """Internal allowlist of hosts seen in the channel's manifest chain.
+
+    Reads the stored document directly — `_public_channel` deliberately
+    omits `stream_hosts` (server-internal proxy state).
+    """
+    channel_id = _clean(channel_id, 64)
+    if not channel_id:
+        return []
+    await _ensure_indexes()
+    db = _get_db()
+    if db is not None:
+        try:
+            doc = await db["iptv_channels"].find_one(
+                {"channel_id": channel_id}, projection={"stream_hosts": 1}
+            )
+            hosts = (doc or {}).get("stream_hosts") or []
+            return [str(h) for h in hosts if _clean(h, 253)]
+        except Exception:
+            logging.exception("iptv_store: get_stream_hosts failed id=%s", channel_id)
+            return []
+
+    async with _lock:
+        await _load_json_unlocked()
+        channel = _channels.get(channel_id)
+        return list(channel.get("stream_hosts") or []) if channel else []
 
 
 async def delete_channel(channel_id: str) -> bool:
