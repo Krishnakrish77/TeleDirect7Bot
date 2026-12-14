@@ -159,6 +159,7 @@ The essentials are in the Quick start `.env` example. The complete reference is 
 | `HAS_SSL` | `false` | Generate HTTPS links when `true`. |
 | `NO_PORT` | `false` | Omit the port from generated links when a proxy serves standard HTTP(S) ports. |
 | `JWT_SECRET` | generated per boot | A persistent, random secret for web sessions. Set this in production. |
+| `DEV_ALLOWED_HOSTS` | — | Comma-separated extra hosts (e.g. `localhost,127.0.0.1`) allowed by the CSRF Origin check for local development. `localhost` is never allowed implicitly — an attacker page can always post to `http://localhost:PORT` on the visitor's machine. |
 | `BOT_USERNAME` | — | Bot username for Telegram Login; omit `@`. |
 | `BUY_ME_A_COFFEE_URL` | — | Your Buy Me a Coffee page URL. When set, a ☕ Support button is appended to every direct-link message the bot sends. |
 

@@ -166,14 +166,25 @@ def _csrf_get_allowed() -> tuple[set[str], set[str]]:
             allowed_hosts.add(fqdn.lower())
     except Exception:
         pass
-    # Derive localhost aliases from 0.0.0.0 bind (covers dev), but don't add
-    # the literal "0.0.0.0" itself — no browser sends Origin: http://0.0.0.0.
+    # Derive the bound host only when it is a real, specific address.
+    # localhost/127.0.0.1 are NOT auto-added for 0.0.0.0: a browser page on
+    # any origin can post to http://localhost:PORT/ on the *victim's* machine,
+    # so allowing it by default punches a CSRF hole in every production
+    # deployment. Local dev opt-ins via DEV_ALLOWED_HOSTS (below).
     try:
         bind = getattr(_Var, "BIND_ADDRESS", "") or ""
-        if bind == "0.0.0.0":
-            allowed_hosts.update({"localhost", "127.0.0.1"})
-        elif bind:
+        if bind and bind not in ("0.0.0.0", "::"):
             allowed_hosts.add(bind.lower())
+    except Exception:
+        pass
+    # Explicit dev opt-in: comma-separated extra hosts (e.g.
+    # "localhost,127.0.0.1") for local CSRF-protected testing.
+    try:
+        import os as _os
+        for _dev in _os.environ.get("DEV_ALLOWED_HOSTS", "").split(","):
+            _dev = _dev.strip().lower()
+            if _dev:
+                allowed_hosts.add(_dev)
     except Exception:
         pass
     try:

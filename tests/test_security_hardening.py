@@ -96,14 +96,32 @@ class CsrfHelpersTest(unittest.TestCase):
         self.assertTrue(_csrf_origin_allowed("https://example.com", allowed_hosts, allowed_origins))
         self.assertFalse(_csrf_origin_allowed("https://example.com:8443", allowed_hosts, allowed_origins))
 
-    def test_get_allowed_does_not_include_zero_bind(self):
-        # BIND_ADDRESS=0.0.0.0 must expand to localhost aliases, not literal 0.0.0.0
+    def test_get_allowed_does_not_auto_allow_localhost(self):
+        # BIND_ADDRESS=0.0.0.0 must NOT silently allowlist localhost —
+        # any web page can post to http://localhost:PORT on the victim's
+        # own machine. Dev opt-in is via DEV_ALLOWED_HOSTS only.
         import main.vars as vars_mod
         orig = vars_mod.Var.BIND_ADDRESS
         try:
             vars_mod.Var.BIND_ADDRESS = "0.0.0.0"
             hosts, _origins = _csrf_get_allowed()
             self.assertNotIn("0.0.0.0", hosts)
+            self.assertNotIn("localhost", hosts)
+            self.assertNotIn("127.0.0.1", hosts)
+            # Specific bind addresses still count.
+            vars_mod.Var.BIND_ADDRESS = "192.168.1.10"
+            hosts, _origins = _csrf_get_allowed()
+            self.assertIn("192.168.1.10", hosts)
+        finally:
+            vars_mod.Var.BIND_ADDRESS = orig
+
+    def test_dev_allowed_hosts_opt_in(self):
+        import main.vars as vars_mod
+        orig = vars_mod.Var.BIND_ADDRESS
+        try:
+            vars_mod.Var.BIND_ADDRESS = "0.0.0.0"
+            with patch.dict("os.environ", {"DEV_ALLOWED_HOSTS": "localhost,127.0.0.1"}):
+                hosts, _origins = _csrf_get_allowed()
             self.assertIn("localhost", hosts)
             self.assertIn("127.0.0.1", hosts)
         finally:
