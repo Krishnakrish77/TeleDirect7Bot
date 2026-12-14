@@ -336,7 +336,13 @@ async def healthz(_):
 
 
 @routes.get("/status", allow_head=True)
-async def status_route_handler(_):
+async def status_route_handler(request):
+    # Deployment internals (bot username, client pool, per-client work
+    # loads) are useful to an attacker profiling the deployment — require
+    # the admin session. Orchestrator health probes use /healthz instead.
+    from main.server.admin_routes import _get_admin_user
+    if _get_admin_user(request) is None:
+        raise web.HTTPForbidden(text="Admin access required")
     return web.json_response(
         {
             "server_status": "running",
