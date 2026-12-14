@@ -2940,6 +2940,42 @@ def _video_watch_payload(
     }
 
 
+@routes.post(r"/api/app/share/{key:[A-Za-z0-9_-]+}")
+async def api_create_signed_share(request: web.Request) -> web.Response:
+    """Mint a time-boxed /s/{token} share link for one catalogue item.
+
+    The ``/{hash}{id}`` stream URL is a permanent bearer link by design;
+    this is the expiry-bearing alternative for private sharing
+    (signed_link.py). Requires a session — anyone logged in can mint, but
+    the resulting link grants only what the item itself exposes publicly.
+    TTL is capped at 7 days regardless of the requested value.
+    """
+    from main.utils.signed_link import sign_message
+    parsed = _parse_watch_key(request.match_info["key"])
+    if not parsed:
+        return _json({"error": "Invalid media key"}, status=404)
+    secure_hash, message_id = parsed
+    item = media_index.get_item(message_id)
+    if item is None or item.hidden or item.secure_hash != secure_hash:
+        return _json({"error": "Item not found"}, status=404)
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        ttl = int(body.get("ttlSeconds") or 86400)
+    except (TypeError, ValueError):
+        ttl = 86400
+    ttl = max(60, min(ttl, 7 * 24 * 60 * 60))
+
+    token = sign_message(message_id, ttl_seconds=ttl)
+    return _json({
+        "url": f"/s/{token}",
+        "expiresIn": ttl,
+    })
+
+
 @routes.get(r"/api/watch/{key:[A-Za-z0-9_-]+}")
 async def api_watch(request: web.Request) -> web.Response:
     parsed = _parse_watch_key(request.match_info["key"])
