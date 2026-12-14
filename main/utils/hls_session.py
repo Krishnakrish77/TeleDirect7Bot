@@ -329,6 +329,12 @@ class HlsSession:
             self.proc = None
             self._release_transcode_slot(slot_token)
             return
+        except BaseException:
+            # EMFILE/EAGAIN/PermissionError etc. — without releasing, the
+            # (default 1) transcode slot is lost forever and every future
+            # session 503s "transcoder is busy" until restart.
+            self._release_transcode_slot(slot_token)
+            raise
         self.start_segment = from_segment
         self._stderr_task = asyncio.create_task(self._drain_stderr(self.proc, slot_token))
         logging.info(

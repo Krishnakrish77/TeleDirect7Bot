@@ -599,6 +599,18 @@ _MAINTENANCE_JOB_LABELS = {
 }
 _maintenance_jobs: dict[str, dict] = {}
 
+# Strong refs for fire-and-forget admin bulk tasks — a bare create_task is
+# GC-able mid-run and its exception invisible (asyncio only logs it if the
+# task object survives to be collected with __log_traceback). The done
+# callback logs unexpected failures and discards the ref.
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _background_done(task: asyncio.Task) -> None:
+    _background_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logging.error("admin background task failed", exc_info=task.exception())
+
 
 def _maintenance_job_state(action: str) -> dict:
     state = _maintenance_jobs.get(action)
@@ -2591,24 +2603,34 @@ def _queue_selected_enrich(ids: List[int]) -> None:
             started_at=time.time(), finished_at=0.0,
         )
         done = enriched = 0
-        for mid in id_list:
-            item = media_index.get_item(mid)
-            if item:
-                if getattr(item, "media_kind", "") == "audio":
-                    continue
-                media_index._enrich_state["last_title"] = item.title or ""
-            ok = await media_index.enrich_one(mid, bot=StreamBot)
-            if ok:
-                enriched += 1
-            done += 1
-            media_index._enrich_state.update(
-                done=done, enriched=enriched, failed=done - enriched,
-            )
-            await asyncio.sleep(0)
-        media_index._enrich_state.update(running=False, finished_at=time.time())
-        logging.info("react admin bulk enrich: %d/%d enriched", enriched, done)
+        try:
+            for mid in id_list:
+                item = media_index.get_item(mid)
+                if item:
+                    if getattr(item, "media_kind", "") == "audio":
+                        continue
+                    media_index._enrich_state["last_title"] = item.title or ""
+                ok = await media_index.enrich_one(mid, bot=StreamBot)
+                if ok:
+                    enriched += 1
+                done += 1
+                media_index._enrich_state.update(
+                    done=done, enriched=enriched, failed=done - enriched,
+                )
+                await asyncio.sleep(0)
+            logging.info("react admin bulk enrich: %d/%d enriched", enriched, done)
+        except Exception:
+            logging.exception("react admin bulk enrich failed after %d/%d", done, video_count)
+            raise
+        finally:
+            # A dead task must never leave the admin UI showing "running".
+            media_index._enrich_state.update(running=False, finished_at=time.time())
 
-    asyncio.create_task(_run(ids))
+    # Strong ref + exception-logging callback: a bare create_task is GC-able
+    # and its exception invisible (see _queue_maintenance_job for the pattern).
+    task = asyncio.create_task(_run(ids))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_done)
 
 
 def _queue_selected_probe(ids: List[int]) -> None:
@@ -2620,22 +2642,29 @@ def _queue_selected_probe(ids: List[int]) -> None:
             found_incompatible=0, started_at=time.time(), finished_at=0.0,
         )
         done = found = 0
-        for mid in id_list:
-            item = media_index.get_item(mid)
-            if item is None:
-                continue
-            item.probed_at = 0.0
-            ok = await codec_probe.probe_item(item)
-            if ok:
-                found += 1
-            done += 1
-            codec_probe.probe_state["done"] = done
-            codec_probe.probe_state["found_incompatible"] = found
-            await asyncio.sleep(0)
-        codec_probe.probe_state.update(running=False, finished_at=time.time())
-        logging.info("react admin bulk probe: %d/%d had video streams", found, done)
+        try:
+            for mid in id_list:
+                item = media_index.get_item(mid)
+                if item is None:
+                    continue
+                item.probed_at = 0.0
+                ok = await codec_probe.probe_item(item)
+                if ok:
+                    found += 1
+                done += 1
+                codec_probe.probe_state["done"] = done
+                codec_probe.probe_state["found_incompatible"] = found
+                await asyncio.sleep(0)
+            logging.info("react admin bulk probe: %d/%d had video streams", found, done)
+        except Exception:
+            logging.exception("react admin bulk probe failed after %d/%d", done, len(id_list))
+            raise
+        finally:
+            codec_probe.probe_state.update(running=False, finished_at=time.time())
 
-    asyncio.create_task(_run_probe(ids))
+    task = asyncio.create_task(_run_probe(ids))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_done)
 
 
 def _queue_selected_tmdb(ids: List[int], tmdb_id: int, tmdb_kind: str) -> None:
@@ -2646,27 +2675,34 @@ def _queue_selected_tmdb(ids: List[int], tmdb_id: int, tmdb_kind: str) -> None:
             started_at=time.time(), finished_at=0.0,
         )
         done = enriched = 0
-        for mid in id_list:
-            item = media_index.get_item(mid)
-            if item:
-                media_index._enrich_state["last_title"] = item.title or ""
-            ok = await media_index.enrich_with_tmdb_id(
-                mid, tmdb_id, tmdb_kind, bot=StreamBot,
+        try:
+            for mid in id_list:
+                item = media_index.get_item(mid)
+                if item:
+                    media_index._enrich_state["last_title"] = item.title or ""
+                ok = await media_index.enrich_with_tmdb_id(
+                    mid, tmdb_id, tmdb_kind, bot=StreamBot,
+                )
+                if ok:
+                    enriched += 1
+                done += 1
+                media_index._enrich_state.update(
+                    done=done, enriched=enriched, failed=done - enriched,
+                )
+                await asyncio.sleep(0)
+            logging.info(
+                "react admin bulk tmdb-id (%s/%d): %d/%d applied",
+                tmdb_kind, tmdb_id, enriched, done,
             )
-            if ok:
-                enriched += 1
-            done += 1
-            media_index._enrich_state.update(
-                done=done, enriched=enriched, failed=done - enriched,
-            )
-            await asyncio.sleep(0)
-        media_index._enrich_state.update(running=False, finished_at=time.time())
-        logging.info(
-            "react admin bulk tmdb-id (%s/%d): %d/%d applied",
-            tmdb_kind, tmdb_id, enriched, done,
-        )
+        except Exception:
+            logging.exception("react admin bulk tmdb-id failed after %d/%d", done, len(id_list))
+            raise
+        finally:
+            media_index._enrich_state.update(running=False, finished_at=time.time())
 
-    asyncio.create_task(_run_tmdb(ids))
+    task = asyncio.create_task(_run_tmdb(ids))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_done)
 
 
 async def _admin_dedupe_uploads() -> str:

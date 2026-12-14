@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import struct
 import zlib
@@ -196,17 +197,30 @@ import time as _time
 
 _render_cache: dict = {}   # key → (html: str, expires: float)
 _CACHE_TTL = 30.0          # seconds
+# Keys derive from user-controlled query params (?q=<random>), so an entry
+# cap is required: without one a crawler balloons RSS with rendered pages
+# between catalogue mutations. Expired entries are dropped on read/set.
+_RENDER_CACHE_MAX = int(os.environ.get("HUB_RENDER_CACHE_MAX", "128"))
 
 
 def _cache_get(key: str):
     entry = _render_cache.get(key)
     if entry and entry[1] > _time.monotonic():
         return entry[0]
+    if entry:
+        _render_cache.pop(key, None)
     return None
 
 
 def _cache_set(key: str, html: str):
-    _render_cache[key] = (html, _time.monotonic() + _CACHE_TTL)
+    now = _time.monotonic()
+    _render_cache[key] = (html, now + _CACHE_TTL)
+    for k in [k for k, v in _render_cache.items() if v[1] <= now]:
+        _render_cache.pop(k, None)
+    while len(_render_cache) > _RENDER_CACHE_MAX:
+        # Drop the oldest entry by expiry (insertion-ordered dict).
+        oldest = next(iter(_render_cache))
+        _render_cache.pop(oldest, None)
 
 
 def invalidate_render_cache():

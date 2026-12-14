@@ -826,7 +826,10 @@ async def media_streamer(request: web.Request, message_id: int, secure_hash: str
             headers={"Retry-After": "5", "X-RateLimit-Limit": str(_MAX_STREAMS_PER_IP)},
         )
     # Increment BEFORE any further await so no other coroutine can slip through
-    # the same check window.
+    # the same check window. The paired release must survive ANY exception
+    # from _choose_stream_client (FloodWait, AuthBytesInvalid, …), not just
+    # MediaSessionUnavailable — otherwise _MAX_STREAMS_TOTAL slots wedge
+    # permanently and the server 503s until restart.
     _total_active += 1
     if not is_loopback:
         _ip_active[client_ip] = _ip_active.get(client_ip, 0) + 1
@@ -847,6 +850,9 @@ async def media_streamer(request: web.Request, message_id: int, secure_hash: str
             text="media session unavailable; retry",
             headers={"Retry-After": "5"},
         )
+    except BaseException:
+        _release_stream_slot(client_ip)
+        raise
 
     req_length = until_bytes - from_bytes + 1
     new_chunk_size = utils.chunk_size(req_length)

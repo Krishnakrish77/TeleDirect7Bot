@@ -14,10 +14,25 @@ export type LocalContinueMap = Record<string, Omit<ContinueEntry, 'key'>>;
 // short track never leaves a resume entry that cannot actually be resumed.
 export const AUDIO_RESUME_MIN_DUR = 20 * 60;
 
+// The server caps its CW list at 50; the local map had no cap, so a viewer
+// sampling many titles accumulated entries forever — and readLocalContinue's
+// JSON.parse runs per render commit (mediaCard) and every ≥5s of playback.
+export const CONTINUE_MAX_ENTRIES = 50;
+
+function pruneContinueMap(map: LocalContinueMap): LocalContinueMap {
+  const keys = Object.keys(map);
+  if (keys.length <= CONTINUE_MAX_ENTRIES) return map;
+  const newest = keys
+    .sort((a, b) => (map[b].t || 0) - (map[a].t || 0))
+    .slice(0, CONTINUE_MAX_ENTRIES);
+  return Object.fromEntries(newest.map((key) => [key, map[key]]));
+}
+
 export function readLocalContinue(): LocalContinueMap {
   try {
     const parsed = JSON.parse(localStorage.getItem(CONTINUE_STORAGE_KEY) || '{}');
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    const map = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    return pruneContinueMap(map);
   } catch (_) {
     return {};
   }
@@ -25,7 +40,8 @@ export function readLocalContinue(): LocalContinueMap {
 
 export function writeLocalContinue(map: LocalContinueMap) {
   try {
-    if (Object.keys(map).length) localStorage.setItem(CONTINUE_STORAGE_KEY, JSON.stringify(map));
+    const pruned = pruneContinueMap(map);
+    if (Object.keys(pruned).length) localStorage.setItem(CONTINUE_STORAGE_KEY, JSON.stringify(pruned));
     else localStorage.removeItem(CONTINUE_STORAGE_KEY);
   } catch (_) {
     // Private mode / quota — local resume is best-effort.

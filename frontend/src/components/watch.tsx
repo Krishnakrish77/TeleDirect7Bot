@@ -1004,9 +1004,16 @@ function VideoWatchPage({
     }
   }, [playbackRate, video.duration, video.knownUnplayable]);
 
+  const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((message: string) => {
     setToast(message);
-    window.setTimeout(() => setToast(''), 900);
+    // Own the timer: unmount cleanup cancels it, and a rapid second toast
+    // must not be cleared early by the first toast's pending callback.
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast('');
+    }, 900);
   }, []);
 
   const clearControlsTimer = useCallback(() => {
@@ -1136,10 +1143,17 @@ function VideoWatchPage({
           if (response.ok) {
             const body = await response.blob();
             if (!body.size) throw new Error('Subtitle file is empty');
+            // A prior retry attempt's blob must be freed before replacing it,
+            // otherwise every 429/503 round pins another copy of the track.
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
             objectUrl = URL.createObjectURL(new Blob([body], { type: 'text/vtt' }));
             if (!cancelled) {
               setResolvedSubtitle({ id: activeSubtitle.id, url: objectUrl });
               setSubtitleLoadStatus('');
+            } else {
+              // Loop exit after unmount: the cleanup already ran and revoked
+              // nothing for this URL — revoke here so the blob isn't pinned.
+              URL.revokeObjectURL(objectUrl);
             }
             return;
           }
@@ -1231,6 +1245,11 @@ function VideoWatchPage({
       // Local preference only.
     }
   }, [autoplayNext]);
+
+  useEffect(() => () => {
+    // Cancel a pending toast so its setToast can't fire into a dead component.
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+  }, []);
 
   useEffect(() => {
     const onFullscreenChange = () => setFullscreen(document.fullscreenElement === shellRef.current);

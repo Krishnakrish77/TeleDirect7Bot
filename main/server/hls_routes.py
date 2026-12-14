@@ -11,6 +11,7 @@ is identical and unchanged callers can build URLs predictably.
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 
@@ -30,7 +31,8 @@ _PATH_RE = re.compile(r"^([A-Za-z0-9_-]*[A-Za-z_-])(\d+)$")
 
 _class_cache: dict = {}
 # In-flight skeleton prefetches keyed by message_id. Strong references keep
-# the tasks GC-safe; entries are replaced (never accumulated) per message.
+# the tasks GC-safe; a done-callback prunes each entry on completion so the
+# dict can't accumulate one dead Task per distinct message over process life.
 _prefetch_tasks: dict = {}
 
 
@@ -99,11 +101,15 @@ async def hls_playlist(request: web.Request) -> web.Response:
     # instead of round-tripping to Telegram for every seek. One task per
     # message: the strong ref keeps it GC-safe and dedupes player retries
     # that hit the playlist twice in quick succession.
-    _prefetch_tasks[message_id] = asyncio.create_task(
+    _prefetch_task = asyncio.create_task(
         skeleton_cache.prefetch_skeleton(
             message_id, file_id.file_size, streamer, file_id, index
         )
     )
+    _prefetch_task.add_done_callback(
+        lambda t, mid=message_id: _prefetch_tasks.pop(mid, None)
+    )
+    _prefetch_tasks[message_id] = _prefetch_task
 
     # Clamp to the actual track count so a rogue ?a=99 on a video-only file
     # can't create unbounded (message_id, N) session keys.
@@ -263,7 +269,13 @@ def _sub_store_key(message_id: int, track: int) -> str:
     return f"{message_id}:{track}"
 
 
-_VTT_MAX_ENTRIES = 64  # MBs of VTT each; unbounded growth pinned memory forever
+# Count cap plus a byte budget: PGS .sup tracks routinely exceed 15 MB (the
+# Mongo L2 cap), so an entry-count-only bound still allowed ~64 such blobs
+# pinned in RSS — multi-GB on a track-heavy library. Mirror the byte-budget
+# pattern iptv_routes uses for its logo cache.
+_VTT_MAX_ENTRIES = 64
+_VTT_L1_MAX_BYTES = int(os.environ.get("SUB_L1_CACHE_MAX_BYTES", str(64 * 1024 * 1024)))
+_vtt_cache_bytes = 0
 
 
 def _vtt_cache_set(cache_key, data: bytes) -> None:
@@ -272,14 +284,22 @@ def _vtt_cache_set(cache_key, data: bytes) -> None:
     Entries were previously only TTL-checked on read, so the dict (and its
     per-key locks) grew without bound for the life of the process.
     """
+    global _vtt_cache_bytes
+    # Oversized blobs (>1/4 of the budget) are served once and not cached —
+    # pinning one multi-hundred-MB .sup would evict everything else.
+    if len(data) > _VTT_L1_MAX_BYTES // 4:
+        return
     now = time.monotonic()
     _vtt_cache[cache_key] = (now, data)
+    _vtt_cache_bytes += len(data)
     for key in [k for k, (ts, _) in _vtt_cache.items() if now - ts >= _VTT_CACHE_TTL]:
-        _vtt_cache.pop(key, None)
+        _vtt_cache_bytes -= len(_vtt_cache.pop(key)[1])
         _vtt_locks.pop(key, None)
-    while len(_vtt_cache) > _VTT_MAX_ENTRIES:
+    while len(_vtt_cache) > _VTT_MAX_ENTRIES or (
+        _vtt_cache_bytes > _VTT_L1_MAX_BYTES and len(_vtt_cache) > 1
+    ):
         oldest = min(_vtt_cache, key=lambda k: _vtt_cache[k][0])
-        _vtt_cache.pop(oldest, None)
+        _vtt_cache_bytes -= len(_vtt_cache.pop(oldest)[1])
         _vtt_locks.pop(oldest, None)
 
 
