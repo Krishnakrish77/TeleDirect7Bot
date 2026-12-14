@@ -16,6 +16,7 @@ import gzip as gzlib
 import os
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
@@ -211,6 +212,249 @@ class ProbeLockPurgeTest(unittest.TestCase):
             hls._probe_cache.update(saved_cache)
             hls._probe_locks.clear()
             hls._probe_locks.update(saved_locks)
+
+
+class PersonArtistSlugBucketTest(unittest.TestCase):
+    """The derived cast/director/artist slug buckets must return the same
+    results the old O(catalogue) scans did — person pages are O(1) now."""
+
+    def setUp(self):
+        self._items = dict(media_index._items)
+        media_index._items.clear()
+        media_index._invalidate_search_index()
+
+    def tearDown(self):
+        media_index._items.clear()
+        media_index._items.update(self._items)
+        media_index._invalidate_search_index()
+
+    def test_cast_slug_lookup_matches_scan_semantics(self):
+        enriched = video_item(1, title="Alpha", cast=["Clémence Poésy", "Bob"])
+        variant = video_item(2, title="Alpha", cast=["Clémence Poésy"])
+        other = video_item(3, title="Beta", cast=["Bob"], hidden=True)
+        for it in (enriched, variant, other):
+            media_index._items[it.message_id] = it
+
+        matches = media_index.items_by_cast_slug("clemence-poesy")
+        ids = sorted(it.message_id for it in matches)
+        # Hidden item excluded; group-deduped to one row per title.
+        self.assertEqual(ids, [1, 2])
+
+    def test_director_slug_lookup_splits_credits(self):
+        one = video_item(1, title="One", director="Chris, Dana")
+        two = video_item(2, title="Two", director="Chris")
+        media_index._items[one.message_id] = one
+        media_index._items[two.message_id] = two
+
+        ids = sorted(it.message_id for it in media_index.items_by_director_slug("chris"))
+        self.assertEqual(ids, [1, 2])
+        self.assertEqual([it.message_id for it in media_index.items_by_director_slug("dana")], [1])
+
+    def test_artist_slug_lookup_dedupes_multi_artist_fields(self):
+        a = video_item(1, title="Song One", media_kind="audio", artist="Artist A, Artist B feat. C")
+        b = video_item(2, title="Song Two", media_kind="audio", artist="Artist A")
+        video = video_item(3, title="Film", artist="Artist A")  # not audio
+        media_index._items[a.message_id] = a
+        media_index._items[b.message_id] = b
+        media_index._items[video.message_id] = video
+
+        ids = sorted(it.message_id for it in media_index.tracks_by_artist_slug("artist-a"))
+        self.assertEqual(ids, [1, 2])
+
+    def test_person_display_name_resolves_from_bucket(self):
+        item = video_item(1, title="Alpha", cast=["Clémence Poésy"])
+        media_index._items[item.message_id] = item
+        self.assertEqual(media_index.person_display_name("clemence-poesy"), "Clémence Poésy")
+        self.assertEqual(media_index.person_display_name("unknown-person"), "unknown-person")
+
+    def test_buckets_follow_invalidation(self):
+        item = video_item(1, title="Alpha", cast=["Original"])
+        media_index._items[item.message_id] = item
+        self.assertEqual(media_index.items_by_cast_slug("original"), [item])
+
+        item.cast = ["Renamed"]
+        media_index._invalidate_search_index()
+        self.assertEqual(media_index.items_by_cast_slug("original"), [])
+        self.assertEqual(media_index.items_by_cast_slug("renamed"), [item])
+
+
+class StreamSlotReleaseTest(unittest.TestCase):
+    """A failed _choose_stream_client must release the stream slot for ANY
+    exception, not only MediaSessionUnavailable — otherwise leaked slots
+    up to MAX_STREAMS_TOTAL wedge the server into permanent 503s."""
+
+    def _media_streamer_with_failing_client(self, boom):
+        from main.server import stream_routes
+        request = make_mocked_request(
+            "GET", "/hash1",
+            # A mid-file range past HEAD_SIZE and before TAIL_SIZE skips the
+            # skeleton fast paths and reaches the stream-slot increment +
+            # _choose_stream_client. head+tail ≈ 2.5 MB total.
+            headers={"Range": f"bytes={5 * 1024 * 1024}-{5 * 1024 * 1024 + 99}"},
+            match_info={"path": "hash1"},
+        )
+        file_id = SimpleNamespace(file_size=100 * 1024 * 1024, mime_type="video/mp4", file_name="v.mp4")
+        with patch.object(stream_routes, "_resolve_file",
+                          AsyncMock(return_value=(0, None, None, file_id))), \
+             patch.object(stream_routes, "_real_ip", return_value="10.0.0.1"), \
+             patch.object(stream_routes, "_choose_stream_client", AsyncMock(side_effect=boom)):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(stream_routes.media_streamer(request, 1, "hash"))
+
+    def test_slot_released_on_unexpected_error(self):
+        from main.server import stream_routes
+        saved_active, saved_ip = stream_routes._total_active, dict(stream_routes._ip_active)
+        try:
+            stream_routes._total_active = 0
+            stream_routes._ip_active.clear()
+            self._media_streamer_with_failing_client(
+                RuntimeError("flood-wait blew past the narrow catch"))
+            self.assertEqual(stream_routes._total_active, 0)
+            self.assertNotIn("10.0.0.1", stream_routes._ip_active)
+        finally:
+            stream_routes._total_active = saved_active
+            stream_routes._ip_active.clear()
+            stream_routes._ip_active.update(saved_ip)
+
+    def test_slot_released_on_media_session_unavailable(self):
+        from main.server import stream_routes
+        saved_active, saved_ip = stream_routes._total_active, dict(stream_routes._ip_active)
+        try:
+            stream_routes._total_active = 0
+            stream_routes._ip_active.clear()
+            with self.assertRaises(web.HTTPServiceUnavailable):
+                self._media_streamer_with_failing_client(
+                    stream_routes.MediaSessionUnavailable("down"))
+            self.assertEqual(stream_routes._total_active, 0)
+        finally:
+            stream_routes._total_active = saved_active
+            stream_routes._ip_active.clear()
+            stream_routes._ip_active.update(saved_ip)
+
+
+class VttByteBudgetTest(unittest.TestCase):
+    """The L1 subtitle cache is bounded by bytes as well as entries — PGS
+    .sup tracks routinely exceed 15 MB and 64 of those pinned in RSS was an
+    OOM vector."""
+
+    def setUp(self):
+        from main.server import hls_routes
+        self._hr = hls_routes
+        self._saved = (dict(hls_routes._vtt_cache), dict(hls_routes._vtt_locks),
+                       hls_routes._vtt_cache_bytes)
+        hls_routes._vtt_cache.clear()
+        hls_routes._vtt_locks.clear()
+        hls_routes._vtt_cache_bytes = 0
+
+    def tearDown(self):
+        self._hr._vtt_cache.clear()
+        self._hr._vtt_cache.update(self._saved[0])
+        self._hr._vtt_locks.clear()
+        self._hr._vtt_locks.update(self._saved[1])
+        self._hr._vtt_cache_bytes = self._saved[2]
+
+    def test_oversized_blob_is_not_cached(self):
+        big = b"x" * (self._hr._VTT_L1_MAX_BYTES // 3)  # > 1/4 budget
+        self._hr._vtt_cache_set(("big", 0), big)
+        self.assertNotIn(("big", 0), self._hr._vtt_cache)
+
+    def test_budget_evicts_oldest_until_under_cap(self):
+        blob = b"x" * (self._hr._VTT_L1_MAX_BYTES // 8)  # 8 blobs = full budget
+        for i in range(10):
+            self._hr._vtt_cache_set(("k", i), blob)
+        total = sum(len(v[1]) for v in self._hr._vtt_cache.values())
+        self.assertLessEqual(len(self._hr._vtt_cache), self._hr._VTT_MAX_ENTRIES)
+        self.assertLessEqual(total, self._hr._VTT_L1_MAX_BYTES + len(blob))
+
+    def test_eviction_tracks_byte_accounting(self):
+        small = b"y" * 100
+        for i in range(5):
+            self._hr._vtt_cache_set(("s", i), small)
+        self.assertEqual(self._hr._vtt_cache_bytes, 500)
+        # Replacing an entry must replace its byte count, not add to it.
+        self._hr._vtt_cache_set(("s", 0), small)
+        self.assertEqual(self._hr._vtt_cache_bytes, 500)
+        self._hr._vtt_cache_set(("s", 0), b"z" * 300)
+        self.assertEqual(self._hr._vtt_cache_bytes, 700)
+
+
+class HubRenderCacheCapTest(unittest.TestCase):
+    """The hub render cache is keyed by user-controlled query strings — an
+    entry cap is what stops a crawler from ballooning RSS."""
+
+    def test_unique_keys_are_capped_and_expired_entries_dropped(self):
+        import sys
+        from main.server import hub_routes  # noqa: F401 — routes table re-export
+        hr = sys.modules["main.server.hub_routes"]  # the real module (the package re-exports its `routes` over the name)
+        saved = dict(hr._render_cache)
+        try:
+            hr._render_cache.clear()
+            for i in range(hr._RENDER_CACHE_MAX + 50):
+                hr._cache_set(f"/?q=pollute{i}", "<html>x</html>")
+            self.assertEqual(len(hr._render_cache), hr._RENDER_CACHE_MAX)
+            # Expired entries are dropped on read, not served.
+            hr._render_cache["stale"] = ("x", hr._time.monotonic() - 1)
+            self.assertIsNone(hr._cache_get("stale"))
+            self.assertNotIn("stale", hr._render_cache)
+        finally:
+            hr._render_cache.clear()
+            hr._render_cache.update(saved)
+
+
+class BadgeReadCapTest(unittest.TestCase):
+    """get_badges materializes per-request; the read must be bounded."""
+
+    def test_badge_read_is_capped_and_sorted(self):
+        from main.utils import wh_store
+        captured = {}
+
+        class _Coll:
+            def find(self, q, projection=None):
+                captured["q"] = q
+                return self
+
+            def sort(self, field, direction):
+                captured["sort"] = (field, direction)
+                return self
+
+            async def to_list(self, length=None):
+                captured["length"] = length
+                return []
+
+        saved_ensure, saved_db = wh_store._ensure_indexes, wh_store._get_db
+        try:
+            wh_store._ensure_indexes = AsyncMock()
+            wh_store._get_db = lambda: {wh_store._BADGES: _Coll()}
+            asyncio.run(wh_store.get_badges(7))
+            self.assertEqual(captured["length"], wh_store._BADGE_READ_CAP)
+            self.assertEqual(captured["sort"], ("watched_at", -1))
+        finally:
+            wh_store._ensure_indexes = saved_ensure
+            wh_store._get_db = saved_db
+
+
+class PrefetchTaskPruneTest(unittest.IsolatedAsyncioTestCase):
+    """_prefetch_tasks must not accumulate one dead Task per message."""
+
+    async def test_done_task_is_pruned_by_callback(self):
+        from main.server import hls_routes
+        saved = dict(hls_routes._prefetch_tasks)
+        try:
+            hls_routes._prefetch_tasks.clear()
+            finished = asyncio.Event()
+
+            async def quick():
+                finished.set()
+
+            task = asyncio.create_task(quick())
+            hls_routes._prefetch_tasks[99] = task
+            task.add_done_callback(lambda t, mid=99: hls_routes._prefetch_tasks.pop(mid, None))
+            await finished.wait()
+            await asyncio.sleep(0)  # let done callbacks run
+            self.assertNotIn(99, hls_routes._prefetch_tasks)
+        finally:
+            hls_routes._prefetch_tasks.clear()
+            hls_routes._prefetch_tasks.update(saved)
 
 
 if __name__ == "__main__":

@@ -1263,7 +1263,12 @@ describe('WatchPage video player', () => {
     expect(info.getByRole('heading', { name: 'Episode details' })).toBeTruthy();
     expect(info.getByText('Episode overview')).toBeTruthy();
     expect(info.getByText('S01E01')).toBeTruthy();
-    expect(info.getByText(/Jan.*2026|2026.*Jan/)).toBeTruthy();
+    // Locale-independent: the environment's ICU default may be 'und'
+    // (rendering "2026 M01 15"), 'en-US' ("Jan 15, 2026"), etc. Assert the
+    // parts, not the rendering — the date must contain year 2026 AND day 15.
+    const airedText = info.getByLabelText('Media details').textContent || '';
+    expect(airedText).toContain('2026');
+    expect(airedText).toContain('15');
     expect(info.getByText(/From/).textContent).toContain('From The Pilot');
     expect(info.getByText('Drama')).toBeTruthy();
     expect(info.getByRole('link', { name: 'Jane Director' }).getAttribute('href')).toBe('/app/person/jane-director');

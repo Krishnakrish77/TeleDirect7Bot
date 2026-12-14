@@ -290,6 +290,12 @@ def _vtt_cache_set(cache_key, data: bytes) -> None:
     if len(data) > _VTT_L1_MAX_BYTES // 4:
         return
     now = time.monotonic()
+    # Re-sets must replace the old entry's byte count, not add to it —
+    # subtitle re-extraction over the same key would otherwise inflate the
+    # accounting and evict entries that still fit the budget.
+    old = _vtt_cache.get(cache_key)
+    if old is not None:
+        _vtt_cache_bytes -= len(old[1])
     _vtt_cache[cache_key] = (now, data)
     _vtt_cache_bytes += len(data)
     for key in [k for k, (ts, _) in _vtt_cache.items() if now - ts >= _VTT_CACHE_TTL]:
