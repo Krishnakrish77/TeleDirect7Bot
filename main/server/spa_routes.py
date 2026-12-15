@@ -7,6 +7,7 @@ The React UI is the canonical public surface at the site root.  The former
 from __future__ import annotations
 
 import asyncio
+import functools
 import gzip
 import hashlib
 import hmac
@@ -291,10 +292,16 @@ def _cache_get(key: str) -> tuple[str, bytes] | None:
     return None
 
 
-def _cache_set(key: str, text: str) -> None:
+async def _cache_set(key: str, text: str) -> None:
     # Compress once at cache-fill time so every cache hit skips the
     # synchronous re-compression the gzip middleware would otherwise do.
-    gz = gzip.compress(text.encode("utf-8"), compresslevel=6, mtime=0)
+    # Off-loop: a multi-hundred-KB landing payload at level 6 is pure CPU
+    # and would stall every concurrent request while it runs.
+    gz = await asyncio.get_running_loop().run_in_executor(
+        None, functools.partial(
+            gzip.compress, text.encode("utf-8"), 6, mtime=0,
+        ),
+    )
     if len(_api_response_cache) >= _API_CACHE_MAX and key not in _api_response_cache:
         # Evict the entry closest to expiry (all share one TTL, so this is
         # approximately oldest-first). O(_API_CACHE_MAX) — trivial at 32.
@@ -308,6 +315,19 @@ def invalidate_api_cache() -> None:
     global _filter_cache
     _api_response_cache.clear()
     _filter_cache = None
+
+
+async def _base_filters_async() -> dict:
+    """Async variant of :func:`_base_filters`: on cache miss the O(catalogue)
+    facet scans run in a worker thread so they don't stall the loop."""
+    global _filter_cache
+    now = time.monotonic()
+    if _filter_cache and _filter_cache[1] > now:
+        return _filter_cache[0]
+    filters = await asyncio.get_running_loop().run_in_executor(
+        None, _base_filters,
+    )
+    return filters
 
 
 def _base_filters() -> dict:
@@ -1236,6 +1256,257 @@ async def api_me(request: web.Request) -> web.Response:
     })
 
 
+async def _build_landing_payload(params: dict, user: dict | None, timings: dict | None = None) -> dict:
+    """Build the landing ("mode": "shelves") payload dict.
+
+    Shared by the request path and the boot warmer. timings dict (when
+    given) collects per-stage ms like the request path has always logged.
+    """
+    started = time.monotonic()
+    timings = timings if timings is not None else {}
+    mark = time.monotonic()
+    raw_shelves, hero_items = await asyncio.gather(
+        media_index.shelves_async(),
+        media_index.pick_heroes_async(),
+    )
+    timings["shelves_ms"] = round((time.monotonic() - mark) * 1000, 1)
+    base_filters = await _base_filters_async()
+    timings["filters_ms"] = round((time.monotonic() - mark) * 1000, 1)
+    optional_started = time.monotonic()
+    optional_tasks: dict[str, asyncio.Future] = {
+        "trending": asyncio.create_task(_home_trending_shelf()),
+        "top_plays": asyncio.create_task(_home_top_plays()),
+    }
+    task_started = {name: optional_started for name in optional_tasks}
+    if user:
+        optional_tasks["recommendations"] = asyncio.create_task(
+            _home_recommendation_shelf(int(user["sub"]))
+        )
+        task_started["recommendations"] = optional_started
+
+    done, pending = await asyncio.wait(
+        optional_tasks.values(),
+        timeout=_HOME_OPTIONAL_SHELVES_TIMEOUT,
+    )
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    timings["optional_shelves_ms"] = round((time.monotonic() - optional_started) * 1000, 1)
+
+    rec_items = []
+    personal_shelves = []
+    rec_reasons = []
+    rec_task = optional_tasks.get("recommendations")
+    if rec_task is not None:
+        timings["recommendations_ms"] = round(
+            (time.monotonic() - task_started["recommendations"]) * 1000,
+            1,
+        )
+        if rec_task in done:
+            try:
+                rec_items, personal_shelves, rec_reasons = rec_task.result()
+            except asyncio.TimeoutError:
+                logging.warning("spa hub: rec_engine timed out, skipping shelf")
+            except Exception:
+                logging.exception("spa hub: rec_engine failed, skipping shelf")
+                rec_items, personal_shelves, rec_reasons = [], [], []
+        else:
+            logging.warning("spa hub: rec_engine timed out, skipping shelf")
+
+    if rec_items:
+        rec_meta = []
+        for card in rec_items:
+            tid = getattr(card, "tmdb_id", None)
+            skey = getattr(card, "series_key", "")
+            if tid is None:
+                poster = getattr(card, "poster_item", None)
+                if poster:
+                    tid = getattr(poster, "tmdb_id", None)
+                    skey = getattr(poster, "series_key", "")
+            rec_meta.append(
+                {"tmdbId": tid, "kind": "tv" if skey else "movie"}
+                if tid else None
+            )
+        raw_shelves = [
+            {
+                "name": "Recommended for you",
+                "items": rec_items,
+                "link": None,
+                "total": len(rec_items),
+                "dismissable": True,
+                "rec_meta": rec_meta,
+                "rec_reasons": rec_reasons,
+            },
+        ] + list(raw_shelves)
+    if personal_shelves:
+        raw_shelves = list(raw_shelves[:1]) + personal_shelves + list(raw_shelves[1:])
+
+    trend_task = optional_tasks["trending"]
+    timings["trending_ms"] = round((time.monotonic() - task_started["trending"]) * 1000, 1)
+    if trend_task in done:
+        try:
+            tr = trend_task.result()
+            tr_items = tr.get("in_library", [])
+            if len(tr_items) >= trending._MIN_SHELF_ITEMS:
+                raw_shelves = list(raw_shelves) + [
+                    {
+                        "name": "Trending",
+                        "items": tr_items,
+                        "link": None,
+                        "total": len(tr_items),
+                    },
+                ]
+        except asyncio.TimeoutError:
+            logging.warning("spa hub: trending timed out, skipping shelf")
+        except Exception:
+            logging.exception("spa hub: trending failed, skipping shelf")
+    else:
+        logging.warning("spa hub: trending timed out, skipping shelf")
+
+    top_task = optional_tasks["top_plays"]
+    timings["top_plays_ms"] = round((time.monotonic() - task_started["top_plays"]) * 1000, 1)
+    if top_task in done:
+        try:
+            top_plays = top_task.result()
+            top_cards: list[HubItem] = []
+            seen_groups: set[str] = set()
+            for entry in top_plays:
+                m = _CW_KEY_RE.match(entry.get("cw_key", ""))
+                if not m:
+                    continue
+                item = media_index.get_item(int(m.group(1)))
+                if item is None:
+                    continue
+                group_key = item.series_key or item.movie_key or item.album_key or str(item.message_id)
+                if group_key in seen_groups:
+                    continue
+                seen_groups.add(group_key)
+                top_cards.append(item)
+                if len(top_cards) >= 20:
+                    break
+            if len(top_cards) >= 3:
+                raw_shelves = list(raw_shelves) + [
+                    {
+                        "name": "Most Played",
+                        "items": top_cards,
+                        "link": None,
+                        "total": len(top_cards),
+                    },
+                ]
+        except asyncio.TimeoutError:
+            logging.warning("spa hub: top_plays timed out, skipping shelf")
+        except Exception:
+            logging.exception("spa hub: top_plays failed, skipping shelf")
+    else:
+        logging.warning("spa hub: top_plays timed out, skipping shelf")
+
+    raw_shelves = _budget_home_shelves(raw_shelves)
+
+    mark = time.monotonic()
+    _prewarm_card_thumbs(
+        hero_items
+        + [
+            item
+            for shelf in raw_shelves
+            for item in (shelf.get("items") or [])
+        ]
+    )
+    timings["thumb_prewarm_ms"] = round((time.monotonic() - mark) * 1000, 1)
+
+    mark = time.monotonic()
+    shelf_source_items = [
+        item
+        for shelf in raw_shelves
+        for item in (shelf.get("items") or [])
+    ]
+    art_cache = media_index.group_art_cache_for(hero_items + shelf_source_items)
+
+    # Ratings + watch history are independent Mongo reads — run them
+    # concurrently instead of stacking up to ~6 s of serial 2 s budgets
+    # on a cold link.
+    mark = time.monotonic()
+    rating_counts, watched_keys = await asyncio.gather(
+        _rating_counts_for_cards(shelf_source_items),
+        _watched_keys_for_user(user),
+    )
+    watched_movie_keys = _watched_movie_keys_for_keys(watched_keys)
+    timings["ratings_and_watched_ms"] = round(
+        (time.monotonic() - mark) * 1000, 1,
+    )
+
+    mark = time.monotonic()
+    shelves = []
+    for shelf in raw_shelves:
+        rec_reasons = shelf.get("rec_reasons") or []
+        items = []
+        for index, item in enumerate(shelf.get("items") or []):
+            payload = _hub_card(
+                item,
+                rating_counts,
+                watched_keys,
+                watched_movie_keys,
+                art_cache=art_cache,
+            )
+            if index < len(rec_reasons) and rec_reasons[index]:
+                payload["recReason"] = rec_reasons[index]
+            items.append(payload)
+        shelves.append({
+            "name": shelf["name"],
+            "href": (
+                "/" + shelf["link"][1:]
+                if shelf.get("link") and shelf["link"].startswith("/?")
+                else shelf.get("link")
+            ),
+            "total": shelf.get("total", 0),
+            "items": items,
+            "dismissable": bool(shelf.get("dismissable")),
+            "recMeta": shelf.get("rec_meta") or [],
+        })
+    payload = {
+        "mode": "shelves",
+        "params": params,
+        "filters": base_filters,
+        "catalogueSize": media_index.size(),
+        "heroes": [_hero(item, art_cache=art_cache) for item in hero_items],
+        "shelves": shelves,
+        "homeShelfLimit": _home_shelf_limit(),
+        "items": [],
+        "total": 0,
+        "nextOffset": None,
+        "nextHref": None,
+        "emptyText": _empty_text(params),
+    }
+    timings["serialize_ms"] = round((time.monotonic() - mark) * 1000, 1)
+    return payload
+
+
+_LANDING_WARM_PARAMS = {
+    "q": "", "tag": "", "quality": "", "genre": "", "year": None,
+    "sort": "newest", "view": "", "offset": 0, "limit": 24,
+}
+
+
+async def warm_landing_payload() -> bool:
+    """Build the anonymous landing payload into _api_response_cache.
+
+    Boot warmer: the anonymous landing cache is 30 s TTL, so it is cold
+    on every fresh deploy and the first visitor pays the full pipeline
+    (shelves + trending + top plays + serialization). This runs the same
+    code path once at startup so the first request is a cache hit.
+    Returns True when a payload was built, False on cache hit / skip.
+    """
+    cache_key = _landing_cache_key(_LANDING_WARM_PARAMS)
+    if _cache_get(cache_key) is not None:
+        return False
+    payload = await _build_landing_payload(_LANDING_WARM_PARAMS, user=None)
+    text = await asyncio.get_running_loop().run_in_executor(
+        None, functools.partial(json.dumps, payload, separators=(",", ":")),
+    )
+    await _cache_set(cache_key, text)
+    return True
+
+
 @routes.get("/api/hub")
 async def api_hub(request: web.Request) -> web.Response:
     started = time.monotonic()
@@ -1270,219 +1541,18 @@ async def api_hub(request: web.Request) -> web.Response:
             return _json_text(text)
 
     mark = time.monotonic()
-    base_filters = _base_filters()
+    base_filters = await _base_filters_async()
     timings["filters_ms"] = round((time.monotonic() - mark) * 1000, 1)
 
     if _is_landing(params):
+        payload = await _build_landing_payload(params, user, timings)
         mark = time.monotonic()
-        raw_shelves = media_index.shelves()
-        hero_items = media_index.pick_heroes()
-        timings["shelves_ms"] = round((time.monotonic() - mark) * 1000, 1)
-        optional_started = time.monotonic()
-        optional_tasks: dict[str, asyncio.Future] = {
-            "trending": asyncio.create_task(_home_trending_shelf()),
-            "top_plays": asyncio.create_task(_home_top_plays()),
-        }
-        task_started = {name: optional_started for name in optional_tasks}
-        if user:
-            optional_tasks["recommendations"] = asyncio.create_task(
-                _home_recommendation_shelf(int(user["sub"]))
-            )
-            task_started["recommendations"] = optional_started
-
-        done, pending = await asyncio.wait(
-            optional_tasks.values(),
-            timeout=_HOME_OPTIONAL_SHELVES_TIMEOUT,
+        text = await asyncio.get_running_loop().run_in_executor(
+            None, functools.partial(json.dumps, payload, separators=(",", ":")),
         )
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        timings["optional_shelves_ms"] = round((time.monotonic() - optional_started) * 1000, 1)
-
-        rec_items = []
-        personal_shelves = []
-        rec_reasons = []
-        rec_task = optional_tasks.get("recommendations")
-        if rec_task is not None:
-            timings["recommendations_ms"] = round(
-                (time.monotonic() - task_started["recommendations"]) * 1000,
-                1,
-            )
-            if rec_task in done:
-                try:
-                    rec_items, personal_shelves, rec_reasons = rec_task.result()
-                except asyncio.TimeoutError:
-                    logging.warning("spa hub: rec_engine timed out, skipping shelf")
-                except Exception:
-                    logging.exception("spa hub: rec_engine failed, skipping shelf")
-                    rec_items, personal_shelves, rec_reasons = [], [], []
-            else:
-                logging.warning("spa hub: rec_engine timed out, skipping shelf")
-
-        if rec_items:
-            rec_meta = []
-            for card in rec_items:
-                tid = getattr(card, "tmdb_id", None)
-                skey = getattr(card, "series_key", "")
-                if tid is None:
-                    poster = getattr(card, "poster_item", None)
-                    if poster:
-                        tid = getattr(poster, "tmdb_id", None)
-                        skey = getattr(poster, "series_key", "")
-                rec_meta.append(
-                    {"tmdbId": tid, "kind": "tv" if skey else "movie"}
-                    if tid else None
-                )
-            raw_shelves = [
-                {
-                    "name": "Recommended for you",
-                    "items": rec_items,
-                    "link": None,
-                    "total": len(rec_items),
-                    "dismissable": True,
-                    "rec_meta": rec_meta,
-                    "rec_reasons": rec_reasons,
-                },
-            ] + list(raw_shelves)
-        if personal_shelves:
-            raw_shelves = list(raw_shelves[:1]) + personal_shelves + list(raw_shelves[1:])
-
-        trend_task = optional_tasks["trending"]
-        timings["trending_ms"] = round((time.monotonic() - task_started["trending"]) * 1000, 1)
-        if trend_task in done:
-            try:
-                tr = trend_task.result()
-                tr_items = tr.get("in_library", [])
-                if len(tr_items) >= trending._MIN_SHELF_ITEMS:
-                    raw_shelves = list(raw_shelves) + [
-                        {
-                            "name": "Trending",
-                            "items": tr_items,
-                            "link": None,
-                            "total": len(tr_items),
-                        },
-                    ]
-            except asyncio.TimeoutError:
-                logging.warning("spa hub: trending timed out, skipping shelf")
-            except Exception:
-                logging.exception("spa hub: trending failed, skipping shelf")
-        else:
-            logging.warning("spa hub: trending timed out, skipping shelf")
-
-        top_task = optional_tasks["top_plays"]
-        timings["top_plays_ms"] = round((time.monotonic() - task_started["top_plays"]) * 1000, 1)
-        if top_task in done:
-            try:
-                top_plays = top_task.result()
-                top_cards: list[HubItem] = []
-                seen_groups: set[str] = set()
-                for entry in top_plays:
-                    m = _CW_KEY_RE.match(entry.get("cw_key", ""))
-                    if not m:
-                        continue
-                    item = media_index.get_item(int(m.group(1)))
-                    if item is None:
-                        continue
-                    group_key = item.series_key or item.movie_key or item.album_key or str(item.message_id)
-                    if group_key in seen_groups:
-                        continue
-                    seen_groups.add(group_key)
-                    top_cards.append(item)
-                    if len(top_cards) >= 20:
-                        break
-                if len(top_cards) >= 3:
-                    raw_shelves = list(raw_shelves) + [
-                        {
-                            "name": "Most Played",
-                            "items": top_cards,
-                            "link": None,
-                            "total": len(top_cards),
-                        },
-                    ]
-            except asyncio.TimeoutError:
-                logging.warning("spa hub: top_plays timed out, skipping shelf")
-            except Exception:
-                logging.exception("spa hub: top_plays failed, skipping shelf")
-        else:
-            logging.warning("spa hub: top_plays timed out, skipping shelf")
-
-        raw_shelves = _budget_home_shelves(raw_shelves)
-
-        mark = time.monotonic()
-        _prewarm_card_thumbs(
-            hero_items
-            + [
-                item
-                for shelf in raw_shelves
-                for item in (shelf.get("items") or [])
-            ]
-        )
-        timings["thumb_prewarm_ms"] = round((time.monotonic() - mark) * 1000, 1)
-
-        mark = time.monotonic()
-        shelf_source_items = [
-            item
-            for shelf in raw_shelves
-            for item in (shelf.get("items") or [])
-        ]
-        art_cache = media_index.group_art_cache_for(hero_items + shelf_source_items)
-        rating_counts = await _rating_counts_for_cards(shelf_source_items)
-        timings["ratings_ms"] = round((time.monotonic() - mark) * 1000, 1)
-
-        mark = time.monotonic()
-        watched_keys = await _watched_keys_for_user(user)
-        watched_movie_keys = _watched_movie_keys_for_keys(watched_keys)
-        timings["watched_ms"] = round((time.monotonic() - mark) * 1000, 1)
-
-        mark = time.monotonic()
-        shelves = []
-        for shelf in raw_shelves:
-            rec_reasons = shelf.get("rec_reasons") or []
-            items = []
-            for index, item in enumerate(shelf.get("items") or []):
-                payload = _hub_card(
-                    item,
-                    rating_counts,
-                    watched_keys,
-                    watched_movie_keys,
-                    art_cache=art_cache,
-                )
-                if index < len(rec_reasons) and rec_reasons[index]:
-                    payload["recReason"] = rec_reasons[index]
-                items.append(payload)
-            shelves.append({
-                "name": shelf["name"],
-                "href": (
-                    "/" + shelf["link"][1:]
-                    if shelf.get("link") and shelf["link"].startswith("/?")
-                    else shelf.get("link")
-                ),
-                "total": shelf.get("total", 0),
-                "items": items,
-                "dismissable": bool(shelf.get("dismissable")),
-                "recMeta": shelf.get("rec_meta") or [],
-            })
-        payload = {
-            "mode": "shelves",
-            "params": params,
-            "filters": base_filters,
-            "catalogueSize": media_index.size(),
-            "heroes": [_hero(item, art_cache=art_cache) for item in hero_items],
-            "shelves": shelves,
-            "homeShelfLimit": _home_shelf_limit(),
-            "items": [],
-            "total": 0,
-            "nextOffset": None,
-            "nextHref": None,
-            "emptyText": _empty_text(params),
-        }
-        timings["serialize_ms"] = round((time.monotonic() - mark) * 1000, 1)
+        timings["json_ms"] = round((time.monotonic() - mark) * 1000, 1)
         if cache_key:
-            mark = time.monotonic()
-            text = _json_dumps(payload)
-            timings["json_ms"] = round((time.monotonic() - mark) * 1000, 1)
-            _cache_set(cache_key, text)
+            await _cache_set(cache_key, text)
             _log_hub_timing(
                 started,
                 mode="shelves",
@@ -1500,7 +1570,7 @@ async def api_hub(request: web.Request) -> web.Response:
             params=params,
             timings=timings,
         )
-        return _json(payload)
+        return _json_text(text)
 
     mark = time.monotonic()
     items, total = media_index.query_grouped(
@@ -1533,16 +1603,18 @@ async def api_hub(request: web.Request) -> web.Response:
     timings["thumb_prewarm_ms"] = round((time.monotonic() - mark) * 1000, 1)
 
     mark = time.monotonic()
-    rating_counts = await _rating_counts_for_cards(items)
-    timings["ratings_ms"] = round((time.monotonic() - mark) * 1000, 1)
-
-    mark = time.monotonic()
-    watched_keys = await _watched_keys_for_user(user)
-    watched_movie_keys = _watched_movie_keys_for_keys(watched_keys)
-    timings["watched_ms"] = round((time.monotonic() - mark) * 1000, 1)
-
-    mark = time.monotonic()
     art_cache = media_index.group_art_cache_for(items)
+
+    # Ratings + watch history are independent Mongo reads — run them
+    # concurrently instead of stacking serial 2 s budgets on a cold link.
+    rating_counts, watched_keys = await asyncio.gather(
+        _rating_counts_for_cards(items),
+        _watched_keys_for_user(user),
+    )
+    watched_movie_keys = _watched_movie_keys_for_keys(watched_keys)
+    timings["ratings_and_watched_ms"] = round(
+        (time.monotonic() - mark) * 1000, 1,
+    )
     payload = {
         "mode": "grid",
         "params": params,
@@ -2313,7 +2385,7 @@ async def api_app_person(request: web.Request) -> web.Response:
     if payload is None:
         return _json({"error": "Person not found"}, status=404)
     text = _json_dumps(payload)
-    _cache_set(cache_key, text)
+    await _cache_set(cache_key, text)
     return _json_text(text)
 
 

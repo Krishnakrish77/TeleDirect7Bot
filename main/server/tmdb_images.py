@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
@@ -154,6 +155,46 @@ async def _fetch_tmdb_image(size: str, tail: str) -> tuple[str, bytes]:
             body = b"".join(chunks)
             _cache_tmdb_image(size, tail, content_type, body, _TMDB_IMAGE_CACHE_TTL)
             return content_type, body
+
+
+async def warm_image_cache(paths: list[str], size: str = "w342") -> int:
+    """Fetch TMDB images into the in-process cache before any user asks.
+
+    Boot warmer: the 24 h in-process cache is empty on every fresh
+    deploy, so the first page load pays upstream latency per visible
+    poster. Warming the landing set moves that cost to startup. Bounded
+    concurrency so the deploy's first minutes don't open dozens of
+    sockets; failures are fine (the proxy fetches on demand later).
+    """
+    import asyncio as _asyncio
+    todo = []
+    for path in paths:
+        try:
+            clean_size, clean_tail = _normalise_tmdb_image(size, path)
+        except ValueError:
+            continue
+        cached = _tmdb_image_cache.get((clean_size, clean_tail))
+        if cached and cached[0] > time.monotonic():
+            continue
+        todo.append((clean_size, clean_tail))
+    if not todo:
+        return 0
+    sem = _asyncio.Semaphore(6)
+
+    async def _one(key: tuple[str, str]) -> bool:
+        async with sem:
+            try:
+                await _fetch_tmdb_image(*key)
+                return True
+            except Exception:
+                return False
+
+    results = await _asyncio.gather(*(_one(key) for key in todo))
+    warmed = sum(1 for ok in results if ok)
+    logging.info(
+        "tmdb_images: warmed %d/%d landing image(s)", warmed, len(todo),
+    )
+    return warmed
 
 
 def tmdb_image_url(path: str, size: str = "w342") -> str:

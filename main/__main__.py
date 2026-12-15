@@ -62,6 +62,14 @@ logging.getLogger("aiohttp.web").setLevel(logging.ERROR)
 server = web.AppRunner(web_server())
 
 
+async def _warm_leader_after_catalogue() -> None:
+    """Wait until the leader's seed() has restored the durable catalogue,
+    then start the per-process cache warmers (see warm_catalogue_caches)."""
+    while not media_index.seeded():
+        await asyncio.sleep(0.5)
+    utils.warm_catalogue_caches()
+
+
 async def _connect_catalogue_store() -> None:
     """Retry Mongo while the web server presents its 503 maintenance page."""
     delay = 2
@@ -92,6 +100,12 @@ async def _connect_catalogue_store() -> None:
                     logging.exception("replica catalogue refresh failed")
 
         _spawn_startup(replica_catalogue_refresh_loop())
+        # Per-process caches (trending, top plays, TMDB images, landing
+        # payload) are cold on every replica too — each instance pays the
+        # cold cost on its own first hub request otherwise. None of the
+        # warmed caches write shared state, so this is safe off-leader.
+        # Catalogue is loaded (load_catalogue above), so warmers see items.
+        utils.warm_catalogue_caches()
         return
 
     # Revocation denylist: hydrate once Mongo is up, then refresh on an
@@ -118,6 +132,12 @@ async def _connect_catalogue_store() -> None:
             media_index.ensure_reconciliation_running(StreamBot, Var.BIN_CHANNEL)
 
     _spawn_startup(seed_then_reconcile())
+    # Leader: per-process warmup. warm_catalogue_caches waits for the
+    # durable catalogue to load (seed does load_catalogue first), so the
+    # landing payload / TMDB image warmers see the restored items; the
+    # seed's delta scan later bumps invalidate_api_cache(), which is fine
+    # — the periodic shelf warmer refills trending/top-plays regardless.
+    _spawn_startup(_warm_leader_after_catalogue())
 
     async def run_migrations() -> None:
         # One-shot schema migrations, ledger-recorded so each runs exactly
@@ -289,17 +309,16 @@ async def start_services():
     # The server is intentionally live before Mongo connects, so visitors get
     # a styled maintenance page rather than a platform-level connection error.
     _spawn_startup(_connect_catalogue_store())
-    # Leader-only jobs: reconciliation, photo reverify/rescan and hub
-    # warmup all mutate shared state (Mongo, BIN_CHANNEL pins) — running
-    # them on every replica would duplicate work and race writes.
-    if Var.IS_LEADER:
-        _spawn_startup(utils.warm_hub_shelves())
-        if Var.PHOTOS_ENABLED:
-            _spawn_startup(_photos_channel_reverify_loop())
-            _spawn_startup(_photos_boot_rescan())
-            _spawn_startup(_photos_trash_sweep())
-            if Var.PHOTOS_PLACES:
-                _spawn_startup(_photos_geo_backfill())
+    # Leader-only jobs: reconciliation and photo reverify/rescan mutate
+    # shared state (Mongo, BIN_CHANNEL pins) — running them on every
+    # replica would duplicate work and race writes. (Hub cache warmup is
+    # per-process and starts inside _connect_catalogue_store on both roles.)
+    if Var.IS_LEADER and Var.PHOTOS_ENABLED:
+        _spawn_startup(_photos_channel_reverify_loop())
+        _spawn_startup(_photos_boot_rescan())
+        _spawn_startup(_photos_trash_sweep())
+        if Var.PHOTOS_PLACES:
+            _spawn_startup(_photos_geo_backfill())
     hls_session.ensure_reaper_running()
     if Var.KEEP_ALIVE:
         print("------------------ Starting Keep Alive Service ------------------")

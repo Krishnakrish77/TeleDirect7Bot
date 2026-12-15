@@ -322,6 +322,13 @@ async def init_store() -> bool:
         return False
 
 
+def seeded() -> bool:
+    """True once the durable catalogue has been restored this process
+    (load_catalogue / seed). Boot warmers gate on this so they never
+    build shelves from an empty index."""
+    return _seeded
+
+
 def seed_state() -> dict:
     return dict(_seed_state)
 
@@ -3403,15 +3410,17 @@ def _build_album_group(tracks: List[HubItem]) -> AlbumGroup:
     )
 
 
-def all_albums() -> List:
+def all_albums(items: List[HubItem] | None = None) -> List:
     """All AlbumGroups, newest-first.
 
     Buckets by slugify(album_title) when available so tracks with stale
     legacy album_keys (artist+album slugs) still group correctly without
     requiring a re-probe.
     """
+    if items is None:
+        items = list(_items.values())
     buckets: dict = {}
-    for it in _items.values():
+    for it in items:
         if getattr(it, "media_kind", "") != "audio":
             continue
         at = getattr(it, "album_title", "") or ""
@@ -3424,10 +3433,12 @@ def all_albums() -> List:
     return sorted(groups, key=lambda g: -g.latest_message_id)
 
 
-def standalone_audio_tracks() -> List[HubItem]:
+def standalone_audio_tracks(items: List[HubItem] | None = None) -> List[HubItem]:
     """Audio items with no album affiliation — ungrouped singles."""
+    if items is None:
+        items = list(_items.values())
     return sorted(
-        [it for it in _items.values()
+        [it for it in items
          if getattr(it, "media_kind", "") == "audio"
          and not it.hidden
          and not (getattr(it, "album_key", "") or getattr(it, "album_title", ""))],
@@ -3674,7 +3685,29 @@ def _is_hero_candidate(item: HubItem) -> bool:
     return True
 
 
-def pick_heroes(limit: int = 6) -> List[HubItem]:
+# ── Off-loop landing builders ────────────────────────────────────────────
+# shelves()/pick_heroes() bucket and sort the whole catalogue; on a large
+# library that is tens of milliseconds of pure CPU on the event loop for
+# every landing request (cache miss or signed-in bypass). The *_async
+# variants take one snapshot of the catalogue and build in a worker
+# thread. Items are treated as immutable once in the index, so a
+# concurrent mutation only makes the result marginally stale, never
+# inconsistent (same policy as the derived-index rebuild worker).
+
+
+async def shelves_async(per_shelf: int = 25) -> List[dict]:
+    """Async variant of :func:`shelves` — runs in a worker thread."""
+    snapshot = list(_items.values())
+    return await asyncio.to_thread(shelves, snapshot, per_shelf=per_shelf)
+
+
+async def pick_heroes_async(limit: int = 6) -> List[HubItem]:
+    """Async variant of :func:`pick_heroes` — runs in a worker thread."""
+    snapshot = list(_items.values())
+    return await asyncio.to_thread(pick_heroes, snapshot, limit=limit)
+
+
+def pick_heroes(items: List[HubItem] | None = None, limit: int = 6) -> List[HubItem]:
     """Choose featured items for the landing-page hero carousel.
 
     Tiered fallback so the hero never goes dark:
@@ -3688,8 +3721,10 @@ def pick_heroes(limit: int = 6) -> List[HubItem]:
     Each tier is deduplicated by series_key / movie_key so a show with
     several recent episodes shows up once, not three times.
     """
+    if items is None:
+        items = list(_items.values())
     by_recent = sorted(
-        (it for it in _items.values() if _is_hero_candidate(it)),
+        (it for it in items if _is_hero_candidate(it)),
         key=lambda it: -it.message_id,
     )
 
@@ -3740,7 +3775,7 @@ def _genre_shelf_count() -> int:
     return _hub_int_env("HUB_GENRE_SHELVES", 3, lo=1, hi=20)
 
 
-def shelves(per_shelf: int = 25) -> List[dict]:
+def shelves(items: List[HubItem] | None = None, per_shelf: int = 25) -> List[dict]:
     """Curated horizontal rows for the hub's no-filter landing view.
 
     Recent first, then series, then movies, then up to three genre shelves
@@ -3756,11 +3791,13 @@ def shelves(per_shelf: int = 25) -> List[dict]:
             ...
         ]
     """
+    if items is None:
+        items = list(_items.values())
     # --- bucket every item by what it is ---
     series_buckets: dict = {}
     movie_buckets: dict = {}
     singles: List[HubItem] = []
-    for it in _items.values():
+    for it in items:
         if it.hidden:
             continue
         # Audio has its own Music shelf and books have their own reader.
@@ -3822,7 +3859,7 @@ def shelves(per_shelf: int = 25) -> List[dict]:
     new_episode_updates: List[SeriesGroup] = []
     seen_episode_keys: set = set()
     seen_series_keys: set = set()
-    for it in sorted(_items.values(), key=lambda item: -item.message_id):
+    for it in sorted(items, key=lambda item: -item.message_id):
         if it.hidden or getattr(it, "media_kind", "") in {"audio", "book"} or not it.series_key:
             continue
         episode_key = (it.series_key, it.season, it.episode, it.episode_end)
@@ -3890,9 +3927,11 @@ def shelves(per_shelf: int = 25) -> List[dict]:
                 "total": len(hidden_gems),
             })
 
-    # Music shelf — albums + standalone tracks
-    _albums = all_albums()
-    _singles = standalone_audio_tracks()
+    # Music shelf — albums + standalone tracks (filtered from the same
+    # snapshot; all_albums()/standalone_audio_tracks() would re-walk the
+    # live dict).
+    _albums = all_albums(items)
+    _singles = standalone_audio_tracks(items)
     _music_all = _albums + _singles
     if _music_all:
         _music_items = sorted(
@@ -3910,7 +3949,7 @@ def shelves(per_shelf: int = 25) -> List[dict]:
     # Map each genre slug → list of items that carry it. Pick the top 3
     # most-populated genres for shelf rows so the page doesn't sprawl.
     by_genre: dict = {}
-    for it in _items.values():
+    for it in items:
         if not it.tmdb_genres:
             continue
         # We promote SeriesGroup/MovieGroup cards into genre rows too, so
