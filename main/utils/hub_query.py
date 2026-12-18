@@ -24,7 +24,13 @@ class ExternalSubtitle:
     label: str = ""
 
 
-@dataclass
+# slots=True: the in-memory catalogue holds one HubItem per BIN message plus
+# derived bucket copies. Without slots each instance carries a ~50-field
+# __dict__ (~2 KB); with slots the same fields collapse to ~400 B and
+# attribute access gets faster. All call sites only read/write declared
+# fields (the bulk-merge setattr loop in media_index enumerates declared
+# names), so this is behavior-neutral.
+@dataclass(slots=True)
 class HubItem:
     message_id: int
     secure_hash: str

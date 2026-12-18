@@ -68,10 +68,11 @@ _VALID_VIEWS = {"", "list", "movies", "series", "music"}
 _APP_ROUTE_RE = re.compile(r"^/app(?:/.*)?$")
 _UI_COOKIE = "td_ui"
 _API_CACHE_TTL = 30.0
-# Bound the landing-payload cache: every entry holds the JSON text AND its
-# pre-gzipped copy (hundreds of KB each on a large catalogue), and the key
-# includes sorted query params — distinct filter combinations would grow it
-# without limit. 32 entries ≈ a few MB worst case, safe on a 512 MB host.
+# Bound the landing-payload cache: every entry holds only the pre-gzipped
+# JSON body (identity-encoding clients pay an on-demand gunzip, which is
+# microseconds), and the key includes sorted query params — distinct filter
+# combinations would grow it without limit. 32 entries ≈ a few MB worst
+# case, safe on a 512 MB host.
 _API_CACHE_MAX = max(4, int(os.environ.get("SPA_API_CACHE_MAX", "32") or 32))
 _SLOW_HUB_LOG_MS = 1000.0
 _HOME_SHELF_LIMIT_DEFAULT = 7
@@ -86,7 +87,7 @@ _HOME_OPTIONAL_SHELVES_TIMEOUT = max(
 _HOME_REC_REASONS_TIMEOUT = 0.6
 _VISIBLE_ART_RECOVERY_LIMIT = 3
 _VISIBLE_ART_RECOVERY_TIMEOUT = 6.0
-_api_response_cache: dict[str, tuple[str, bytes, float]] = {}
+_api_response_cache: dict[str, tuple[bytes, float]] = {}
 _filter_cache: tuple[dict, float] | None = None
 _HUB_CARD_PAYLOAD_KEYS = (
     "type",
@@ -282,11 +283,25 @@ async def api_openlibrary_cover_proxy(request: web.Request) -> web.Response:
     return await openlibrary_cover_proxy(request)
 
 
-def _cache_get(key: str) -> tuple[str, bytes] | None:
-    """Return (text, pre-gzipped-bytes) while the entry is fresh."""
+def _gz_response(gz: bytes) -> web.Response:
+    """Serve a pre-gzipped cache body; gzip middleware skips bodies that
+    already carry Content-Encoding."""
+    return web.Response(
+        body=gz,
+        content_type="application/json",
+        headers={
+            "Content-Encoding": "gzip",
+            "Vary": "Accept-Encoding",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+def _cache_get(key: str) -> bytes | None:
+    """Return the pre-gzipped body while the entry is fresh."""
     entry = _api_response_cache.get(key)
-    if entry and entry[2] > time.monotonic():
-        return entry[0], entry[1]
+    if entry and entry[1] > time.monotonic():
+        return entry[0]
     if entry:
         _api_response_cache.pop(key, None)
     return None
@@ -307,7 +322,7 @@ async def _cache_set(key: str, text: str) -> None:
         # approximately oldest-first). O(_API_CACHE_MAX) — trivial at 32.
         oldest = min(_api_response_cache, key=lambda k: _api_response_cache[k][2])
         _api_response_cache.pop(oldest, None)
-    _api_response_cache[key] = (text, gz, time.monotonic() + _API_CACHE_TTL)
+    _api_response_cache[key] = (gz, time.monotonic() + _API_CACHE_TTL)
 
 
 def invalidate_api_cache() -> None:
@@ -1525,20 +1540,13 @@ async def api_hub(request: web.Request) -> web.Response:
                 params=params,
                 timings=timings,
             )
-            text, gz = cached
             if "gzip" in request.headers.get("Accept-Encoding", ""):
                 # Pre-compressed at cache-fill time; the gzip middleware
                 # skips bodies that already carry Content-Encoding.
-                return web.Response(
-                    body=gz,
-                    content_type="application/json",
-                    headers={
-                        "Content-Encoding": "gzip",
-                        "Vary": "Accept-Encoding",
-                        "Cache-Control": "no-store",
-                    },
-                )
-            return _json_text(text)
+                return _gz_response(cached)
+            return _json_text(
+                gzip.decompress(cached).decode("utf-8"),
+            )
 
     mark = time.monotonic()
     base_filters = await _base_filters_async()
@@ -2371,16 +2379,7 @@ async def api_app_person(request: web.Request) -> web.Response:
     if cached is not None:
         # Serve the pre-compressed bytes at cache-fill time so the gzip
         # middleware skips re-compressing on every hit.
-        text, gz = cached
-        return web.Response(
-            body=gz,
-            content_type="application/json",
-            headers={
-                "Content-Encoding": "gzip",
-                "Vary": "Accept-Encoding",
-                "Cache-Control": "no-store",
-            },
-        )
+        return _gz_response(cached)
     payload = _person_detail_payload(request.match_info["slug"])
     if payload is None:
         return _json({"error": "Person not found"}, status=404)

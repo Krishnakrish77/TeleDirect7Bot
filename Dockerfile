@@ -36,8 +36,21 @@ COPY . .
 
 COPY --from=frontend-builder /app/main/server/static/app main/server/static/app
 
+# MALLOC_ARENA_MAX=2: the run_in_executor thread pools otherwise let glibc
+# grow one heap arena per thread, pinning tens of MB that never return to
+# the OS. Cache-size caps below trade a smaller resident set for slightly
+# more frequent refetches (durable copies still live in Mongo):
+#   SUB_L1_CACHE_MAX_BYTES  subtitle bytes kept in RAM (default 64 MB)
+#   TMDB_IMAGE_CACHE_MAX_BYTES  poster/backdrop bytes kept in RAM (default 64 MB)
+#   IPTV_LOGO_CACHE_MAX_BYTES   channel-logo bytes kept in RAM (default 32 MB)
+#   THUMB_CACHE_MAX             thumbnail entries kept in RAM (default 256)
 ENV PYTHONUNBUFFERED=1 \
-    PORT=8080
+    PORT=8080 \
+    MALLOC_ARENA_MAX=2 \
+    SUB_L1_CACHE_MAX_BYTES=16777216 \
+    TMDB_IMAGE_CACHE_MAX_BYTES=16777216 \
+    IPTV_LOGO_CACHE_MAX_BYTES=8388608 \
+    THUMB_CACHE_MAX=128
 EXPOSE 8080
 
 CMD ["python", "-m", "main"]
