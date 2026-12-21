@@ -205,6 +205,11 @@ def _dedup_payloads(
         href = p.get("href")
         if not href or href in seen:
             continue
+        # Cards carry both an upload id and the work-level like id; a watch
+        # exclusion matches either, so no variant of a watched title resurfaces.
+        like_id = str(p.get("likeId") or p.get("itemId") or "")
+        if like_id and like_id in exclude_item_ids:
+            continue
         if str(p.get("itemId") or "") in exclude_item_ids:
             continue
         if p.get("watchKey") and p.get("watchKey") in exclude_keys:
@@ -634,6 +639,9 @@ def _validate_cached(
         iid = str(item.get("itemId") or "")
         if iid and iid in exclude_item_ids:
             continue
+        like_id = str(item.get("likeId") or "")
+        if like_id and like_id in exclude_item_ids:
+            continue
         if iid.isdigit():
             obj = media_index.get_item(int(iid))
             if obj is None or getattr(obj, "hidden", False):
@@ -669,26 +677,32 @@ def _has_user_activity(profile: dict, stats: dict, history: list, cw_map: dict) 
 
 
 def _watched_card_ids(watch_keys: set[str]) -> set[str]:
-    """Map watched uploads to the grouped card IDs used by AI Picks.
+    """Map watched uploads to the card IDs used by AI Picks.
 
     Watch history stores a specific upload key, while a recommendation card
-    can represent a whole movie or series and choose another upload as its
-    poster/play source. Comparing only ``watchKey`` can therefore re-suggest
-    a title the user has already watched.
+    can represent a whole movie, series or a single episode and choose
+    another upload as its poster/play source. Cards identify themselves by
+    ``itemId`` (grouped cards) or ``likeId`` (the work — movie/episode —
+    shared across quality variants), so both shapes are emitted here.
     """
+    from main.server.spa_routes import _episode_label
     ids: set[str] = set()
     for key in watch_keys:
         item = rec_engine._item_for_cw_key(key)
         if item is None:
             continue
-        if getattr(item, "series_key", ""):
-            ids.add(f"series:{item.series_key}")
+        message_id = int(getattr(item, "message_id", 0) or 0)
+        if message_id:
+            ids.add(str(message_id))
+        series_key = getattr(item, "series_key", "")
+        if series_key:
+            # Coarse: an in-progress series stays out of picks. Precise:
+            # the exact watched episode too, for single-episode cards.
+            ids.add(f"series:{series_key}")
+            if getattr(item, "season", None) is not None and getattr(item, "episode", None) is not None:
+                ids.add(f"episode:{series_key}:{_episode_label(item)}")
         elif getattr(item, "movie_key", ""):
             ids.add(f"movie:{item.movie_key}")
-        else:
-            message_id = int(getattr(item, "message_id", 0) or 0)
-            if message_id:
-                ids.add(str(message_id))
     return ids
 
 

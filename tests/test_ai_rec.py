@@ -70,17 +70,47 @@ class AiRecGroundingTest(unittest.TestCase):
         self.assertEqual([item["href"] for item in valid], ["/fresh"])
 
     def test_watched_card_ids_use_movie_and_series_groups(self):
-        def item(*, message_id, movie_key="", series_key=""):
-            return SimpleNamespace(message_id=message_id, movie_key=movie_key, series_key=series_key)
+        def item(*, message_id, movie_key="", series_key="", season=None, episode=None, episode_end=None):
+            return SimpleNamespace(message_id=message_id, movie_key=movie_key, series_key=series_key,
+                                   season=season, episode=episode, episode_end=episode_end)
 
         by_key = {
-            "movie-upload": item(message_id=1, movie_key="kalki"),
-            "series-upload": item(message_id=2, series_key="dark"),
+            "movie-upload": item(message_id=1, movie_key="kalki::2024"),
+            "series-upload": item(message_id=2, series_key="dark", season=1, episode=5),
             "track-upload": item(message_id=3),
         }
         with patch.object(ai_rec.rec_engine, "_item_for_cw_key", side_effect=by_key.get):
             result = ai_rec._watched_card_ids(set(by_key))
-        self.assertEqual(result, {"movie:kalki", "series:dark", "3"})
+        # Movies and watched episodes get their work-level id; series keep
+        # the coarse group id; every watched upload keeps its bare id too,
+        # so loose variant cards are excluded either way.
+        self.assertEqual(result, {
+            "movie:kalki::2024", "series:dark", "episode:dark:S01E05",
+            "1", "2", "3",
+        })
+
+    def test_dedup_excludes_watched_work_across_card_shapes(self):
+        # A watched movie must be excluded whether the pick surfaces as a
+        # grouped card (itemId = movie:<key>) or a loose variant card
+        # (itemId = upload id, likeId = movie:<key>) — the two-clicks bug
+        # class that let already-watched titles back into AI Picks.
+        watched = {"movie:jersey::2019", "1042"}
+        cases = [
+            {"href": "/a", "itemId": "movie:jersey::2019", "title": "Jersey"},
+            {"href": "/b", "itemId": "1042", "likeId": "movie:jersey::2019", "title": "Jersey"},
+        ]
+        self.assertEqual(ai_rec._dedup_payloads(cases, set(), watched, set()), [])
+
+    def test_dedup_keeps_other_episodes_of_a_watched_series(self):
+        cases = [
+            {"href": "/c", "itemId": "202", "likeId": "episode:dark:S01E05", "title": "Dark S01E05"},
+            {"href": "/d", "itemId": "203", "likeId": "episode:dark:S01E06", "title": "Dark S01E06"},
+        ]
+        with patch.object(ai_rec.rec_engine, "_item_for_cw_key", side_effect=lambda key: SimpleNamespace(
+                message_id=201, movie_key="", series_key="dark", season=1, episode=5, episode_end=None)):
+            watched = ai_rec._watched_card_ids({"ep-low201"})
+            result = ai_rec._dedup_payloads(cases, set(), watched, set())
+        self.assertEqual([p["itemId"] for p in result], ["203"])
 
     def test_watched_title_keys_match_cards_across_reuploads(self):
         # A release-tagged history title from a since-deleted upload must
