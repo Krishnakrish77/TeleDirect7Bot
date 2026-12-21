@@ -108,7 +108,10 @@ async def buddy_prefs_get(request: web.Request) -> web.Response:
     uid = _uid(request)
     if uid is None:
         return web.json_response({"error": "unauthenticated"}, status=401)
-    return web.json_response({"enabled": await buddy_store.get_enabled(uid)})
+    return web.json_response({
+        "enabled": await buddy_store.get_enabled(uid),
+        "spoilersAllowed": await buddy_store.get_spoilers_allowed(uid),
+    })
 
 
 @routes.post("/api/app/buddy/prefs")
@@ -130,7 +133,17 @@ async def buddy_prefs_set(request: web.Request) -> web.Response:
             {"error": "Movie Buddy needs the database — try again shortly."},
             status=503,
         )
-    return web.json_response({"ok": True, "enabled": enabled})
+    if "spoilersAllowed" in body:
+        if not await buddy_store.set_spoilers_allowed(uid, body.get("spoilersAllowed") is True):
+            return web.json_response(
+                {"error": "Movie Buddy needs the database — try again shortly."},
+                status=503,
+            )
+    return web.json_response({
+        "ok": True,
+        "enabled": enabled,
+        "spoilersAllowed": await buddy_store.get_spoilers_allowed(uid),
+    })
 
 
 @routes.post("/api/app/ai/buddy/chat")
@@ -169,7 +182,10 @@ async def buddy_chat(request: web.Request) -> web.Response:
     context = await buddy_context.resolve_context(uid, item_id, message_id)
     session_key = buddy_store.session_key_for(item_id, message_id)
     history = await buddy_store.get_history(uid, session_key)
-    system_instruction, contents = buddy_context.build_prompt(context, history, message)
+    allow_spoilers = await buddy_store.get_spoilers_allowed(uid)
+    system_instruction, contents = buddy_context.build_prompt(
+        context, history, message, allow_spoilers=allow_spoilers,
+    )
 
     # Function-call loop: the model may request up to
     # buddy_tools.max_calls_per_turn() tool runs per user message. Every tool

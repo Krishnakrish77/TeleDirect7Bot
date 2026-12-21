@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, deleteBuddyHistory, fetchBuddyHistory, fetchBuddyPrefs, sendBuddyMessage, setBuddyEnabled } from '../api';
+import { ApiError, deleteBuddyHistory, fetchBuddyHistory, fetchBuddyPrefs, sendBuddyMessage, setBuddyEnabled, setBuddySpoilersAllowed } from '../api';
 import type * as ApiModule from '../api';
 import type { BuddyChatContext } from '../types';
 import { BuddyChat } from './buddyChat';
@@ -11,6 +11,7 @@ vi.mock('../api', async (importOriginal) => {
     ...actual,
     fetchBuddyPrefs: vi.fn(),
     setBuddyEnabled: vi.fn(),
+    setBuddySpoilersAllowed: vi.fn(),
     fetchBuddyHistory: vi.fn(),
     sendBuddyMessage: vi.fn(),
     deleteBuddyHistory: vi.fn(),
@@ -33,8 +34,8 @@ const episodeContext: BuddyChatContext = {
 
 describe('BuddyChat', () => {
   it('enables the opt-in flag from the empty state and then loads history', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: false });
-    vi.mocked(setBuddyEnabled).mockResolvedValue({ enabled: true });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: false, spoilersAllowed: false });
+    vi.mocked(setBuddyEnabled).mockResolvedValue({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [] });
     render(<BuddyChat />);
 
@@ -47,7 +48,7 @@ describe('BuddyChat', () => {
   });
 
   it('shows the spoiler-safe context banner and sends messages with the item reference', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [] });
     vi.mocked(sendBuddyMessage).mockResolvedValue({
       reply: 'Stringer is running the co-op meeting this season.',
@@ -86,8 +87,31 @@ describe('BuddyChat', () => {
     expect(screen.queryByRole('button', { name: 'Enable CouchMate' })).toBeNull();
   });
 
+  it('toggles the spoiler guardrail from the chat header and persists it', async () => {
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: false });
+    vi.mocked(setBuddySpoilersAllowed).mockResolvedValue({ enabled: true, spoilersAllowed: true });
+    vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [] });
+    render(<BuddyChat />);
+
+    const toggle = await screen.findByRole('button', { name: 'Turn spoiler protection off' });
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(setBuddySpoilersAllowed).toHaveBeenCalledWith(true));
+    expect(await screen.findByRole('button', { name: 'Turn spoiler protection on' })).toBeTruthy();
+    expect(screen.getByText('Spoilers on')).toBeTruthy();
+  });
+
+  it('reflects a persisted spoilers-on preference in the banner', async () => {
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: true });
+    vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [] });
+    render(<BuddyChat context={episodeContext} />);
+
+    expect(await screen.findByRole('button', { name: 'Turn spoiler protection on' })).toBeTruthy();
+    expect(screen.getByText('Chatting about The Wire — spoilers on')).toBeTruthy();
+  });
+
   it('renders library cards the assistant surfaced with its reply', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [] });
     vi.mocked(sendBuddyMessage).mockResolvedValue({
       reply: 'You might like **Arrival** tonight.',
@@ -109,7 +133,7 @@ describe('BuddyChat', () => {
   });
 
   it('shows watch progress in the banner and offers suggestion chips in the empty state', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [] });
     vi.mocked(sendBuddyMessage).mockResolvedValue({
       reply: "You're on S03E05, about 40% through.",
@@ -132,7 +156,7 @@ describe('BuddyChat', () => {
   });
 
   it('offers general openers when no page title anchors the chat', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [] });
     render(<BuddyChat />);
 
@@ -150,7 +174,7 @@ describe('BuddyChat', () => {
   });
 
   it('surfaces a failed enable (e.g. 503 when Mongo is down) as a retry-able inline error', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: false });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: false, spoilersAllowed: false });
     vi.mocked(setBuddyEnabled).mockRejectedValueOnce(new ApiError('Buddy preferences need the database. Try again shortly.', 503));
     render(<BuddyChat />);
 
@@ -162,14 +186,14 @@ describe('BuddyChat', () => {
     expect(screen.getByRole('button', { name: 'Enable CouchMate' })).toBeTruthy();
     expect(fetchBuddyHistory).not.toHaveBeenCalled();
 
-    vi.mocked(setBuddyEnabled).mockResolvedValueOnce({ enabled: true });
+    vi.mocked(setBuddyEnabled).mockResolvedValueOnce({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [] });
     fireEvent.click(screen.getByRole('button', { name: 'Enable CouchMate' }));
     expect(await screen.findByLabelText('Message CouchMate')).toBeTruthy();
   });
 
   it('keeps a failed message retryable and restores it to the input', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [] });
     vi.mocked(sendBuddyMessage).mockRejectedValueOnce(new ApiError('Buddy is thinking too hard.', 502));
     render(<BuddyChat context={episodeContext} />);
@@ -190,7 +214,7 @@ describe('BuddyChat', () => {
   });
 
   it('clears the context session after confirmation and empties the list', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({
       messages: [
         { role: 'user', text: 'Who is Avon?', t: 100 },
@@ -212,7 +236,7 @@ describe('BuddyChat', () => {
   });
 
   it('clears all sessions from the context-free panel chat', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [{ role: 'user', text: 'Hi', t: 100 }] });
     vi.mocked(deleteBuddyHistory).mockResolvedValue({ ok: true });
     const confirmMock = vi.fn().mockReturnValue(true);
@@ -228,7 +252,7 @@ describe('BuddyChat', () => {
   });
 
   it('keeps the conversation and shows an error when clearing fails', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [{ role: 'user', text: 'Keep me', t: 100 }] });
     vi.mocked(deleteBuddyHistory).mockRejectedValue(new ApiError('Could not clear right now.', 502));
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
@@ -242,7 +266,7 @@ describe('BuddyChat', () => {
   });
 
   it('does not call the API when the clear is not confirmed', async () => {
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: true, spoilersAllowed: false });
     vi.mocked(fetchBuddyHistory).mockResolvedValue({ messages: [{ role: 'user', text: 'Still here', t: 100 }] });
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(false));
     render(<BuddyChat context={episodeContext} />);

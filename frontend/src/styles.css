@@ -7952,6 +7952,29 @@ img {
   font-weight: 600;
 }
 
+/* Spoiler-guardrail toggle: sits above the banner; "on" flips to the warning tint. */
+.buddy-spoiler-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.buddy-spoiler-toggle {
+  gap: 0.35rem;
+  color: var(--muted);
+  font-weight: 650;
+}
+
+.buddy-spoiler-toggle.on {
+  border: 1px solid rgba(249, 115, 22, 0.42);
+  background: rgba(249, 115, 22, 0.16);
+  color: #fdba74;
+}
+
+.buddy-spoiler-toggle svg {
+  width: 14px;
+  height: 14px;
+}
+
 .buddy-messages {
   display: flex;
   flex-direction: column;

@@ -244,6 +244,44 @@ class ResolveContextTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("You can see their watch state", system)
         self.assertNotIn("don't actually track", system)
 
+    async def test_allow_spoilers_lifts_movie_guardrails(self):
+        context = {"title": "The Invisible Guest", "kind": "movie",
+                   "season": None, "episode": None, "completed": False,
+                   "_prompt": {"progress": 0.2, "overview": "", "genres": [],
+                               "cast": [], "year": 2016, "director": "",
+                               "runtimeMinutes": 0}}
+        safe, _ = buddy_context.build_prompt(context, [], "how does it end?")
+        self.assertIn("has NOT finished", safe)
+        self.assertNotIn("SPOILERS ALLOWED", safe)
+        open_, _ = buddy_context.build_prompt(context, [], "how does it end?", allow_spoilers=True)
+        self.assertIn("SPOILERS ALLOWED", open_)
+        self.assertIn("full discussion, including the ending", open_)
+        self.assertNotIn("has NOT finished", open_)
+
+    async def test_allow_spoilers_lifts_series_cutoff(self):
+        context = {
+            "title": "Dark", "kind": "tv", "seriesTitle": "Dark",
+            "season": 1, "episode": 2, "completed": False,
+            "cutoffLabel": "S01E02", "progress": 0.4,
+            "_prompt": {"progress": 0.4, "overview": "", "genres": [],
+                        "cast": [], "year": 2017, "director": "",
+                        "runtimeMinutes": 0},
+        }
+        safe, _ = buddy_context.build_prompt(context, [], "what happens next?")
+        self.assertIn("FORBIDDEN", safe)
+        open_, _ = buddy_context.build_prompt(context, [], "what happens next?", allow_spoilers=True)
+        self.assertIn("discuss every episode freely", open_)
+        self.assertNotIn("FORBIDDEN", open_)
+
+    async def test_allow_spoilers_keeps_persona_and_scope(self):
+        system, _ = buddy_context.build_prompt(None, [], "hi", allow_spoilers=True)
+        # The lifted guardrails must not dismantle the persona, scope limit,
+        # or tool discipline — only the spoiler rules.
+        self.assertIn("CouchMate", system)
+        self.assertIn("Politely", system)
+        self.assertIn("search_catalogue", system)
+        self.assertNotIn("SPOILER RULES", system)
+
     async def test_client_pinned_episode_cannot_inflate_cutoff(self):
         # User has only watched S01E02; pinning S01E10 must NOT move the
         # spoiler cutoff — it clamps to the real furthest-watched point.

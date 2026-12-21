@@ -118,8 +118,17 @@ class BuddyStoreTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(buddy_store.is_available())
             self.assertFalse(await buddy_store.get_enabled(7))
             self.assertFalse(await buddy_store.set_enabled(7, True))
+            self.assertFalse(await buddy_store.get_spoilers_allowed(7))
+            self.assertFalse(await buddy_store.set_spoilers_allowed(7, True))
             self.assertEqual(await buddy_store.get_history(7, "general"), [])
             self.assertFalse(await buddy_store.append_exchange(7, "general", "hi", "yo"))
+
+    async def test_spoiler_flag_defaults_off_and_round_trips(self):
+        self.assertFalse(await buddy_store.get_spoilers_allowed(7))
+        self.assertTrue(await buddy_store.set_spoilers_allowed(7, True))
+        self.assertTrue(await buddy_store.get_spoilers_allowed(7))
+        self.assertTrue(await buddy_store.set_spoilers_allowed(7, False))
+        self.assertFalse(await buddy_store.get_spoilers_allowed(7))
 
     async def test_history_pairs_and_cap_at_40(self):
         for i in range(25):

@@ -98,7 +98,7 @@ describe('AiRecPanel tabs', () => {
     vi.mocked(streamAiRecommendations).mockResolvedValue({
       items: [], externalItems: [], message: '', coldStart: false,
     });
-    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: false });
+    vi.mocked(fetchBuddyPrefs).mockResolvedValue({ enabled: false, spoilersAllowed: false });
     renderPanel();
 
     // CouchMate is not yet enabled so Picks is the default: the ask box is present, the buddy composer is not.

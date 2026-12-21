@@ -51,10 +51,38 @@ class PrefsRouteTest(unittest.IsolatedAsyncioTestCase):
             patch.object(buddy_routes, "get_user", return_value={"sub": 7}),
             patch.object(buddy_routes.gemini, "available", return_value=True),
             enabled(False),
+            patch.object(buddy_routes.buddy_store, "get_spoilers_allowed", new=AsyncMock(return_value=False)),
         ):
             response = await buddy_routes.buddy_prefs_get(_Request())
         self.assertEqual(response.status, 200)
-        self.assertEqual(json.loads(response.text), {"enabled": False})
+        self.assertEqual(json.loads(response.text), {"enabled": False, "spoilersAllowed": False})
+
+    async def test_post_sets_spoiler_flag(self):
+        set_spoilers = AsyncMock(return_value=True)
+        with (
+            patch.object(buddy_routes, "get_user", return_value={"sub": 7}),
+            patch.object(buddy_routes.gemini, "available", return_value=True),
+            patch.object(buddy_routes.buddy_store, "set_enabled", AsyncMock(return_value=True)),
+            patch.object(buddy_routes.buddy_store, "set_spoilers_allowed", set_spoilers),
+            patch.object(buddy_routes.buddy_store, "get_spoilers_allowed", new=AsyncMock(return_value=True)),
+        ):
+            response = await buddy_routes.buddy_prefs_set(_Request({"enabled": True, "spoilersAllowed": True}))
+        self.assertEqual(response.status, 200)
+        body = json.loads(response.text)
+        self.assertTrue(body["spoilersAllowed"])
+        set_spoilers.assert_awaited_once_with(7, True)
+
+    async def test_post_spoiler_flag_defaults_false(self):
+        with (
+            patch.object(buddy_routes, "get_user", return_value={"sub": 7}),
+            patch.object(buddy_routes.gemini, "available", return_value=True),
+            patch.object(buddy_routes.buddy_store, "set_enabled", AsyncMock(return_value=True)),
+            patch.object(buddy_routes.buddy_store, "set_spoilers_allowed", AsyncMock(return_value=True)),
+            patch.object(buddy_routes.buddy_store, "get_spoilers_allowed", new=AsyncMock(return_value=False)),
+        ):
+            # Body without the flag must not flip it — but the echo reflects state.
+            response = await buddy_routes.buddy_prefs_set(_Request({"enabled": True}))
+        self.assertEqual(json.loads(response.text)["spoilersAllowed"], False)
 
     async def test_post_sets_flag(self):
         set_enabled = AsyncMock(return_value=True)
@@ -65,7 +93,7 @@ class PrefsRouteTest(unittest.IsolatedAsyncioTestCase):
         ):
             response = await buddy_routes.buddy_prefs_set(_Request({"enabled": True}))
         self.assertEqual(response.status, 200)
-        self.assertEqual(json.loads(response.text), {"ok": True, "enabled": True})
+        self.assertEqual(json.loads(response.text), {"ok": True, "enabled": True, "spoilersAllowed": False})
         set_enabled.assert_awaited_once_with(7, True)
 
     async def test_post_503_when_store_unavailable(self):
@@ -94,6 +122,9 @@ class ChatRouteTest(unittest.IsolatedAsyncioTestCase):
         ))
         stack.enter_context(patch.object(
             buddy_routes.buddy_store, "consume_daily", new=AsyncMock(return_value=True),
+        ))
+        stack.enter_context(patch.object(
+            buddy_routes.buddy_store, "get_spoilers_allowed", new=AsyncMock(return_value=False),
         ))
         return {
             "resolve": stack.enter_context(patch.object(

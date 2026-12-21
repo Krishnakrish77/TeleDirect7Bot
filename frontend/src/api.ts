@@ -351,13 +351,20 @@ export async function searchRequestTitles(query: string, signal?: AbortSignal): 
 // Per-user opt-in chat companion. 401s surface as ApiError(401) so the UI can
 // show a sign-in hint; 404 means Gemini isn't configured on this server.
 
-export async function fetchBuddyPrefs(signal?: AbortSignal): Promise<{ enabled: boolean }> {
-  return request<{ enabled: boolean }>('/api/app/buddy/prefs', { signal });
+export async function fetchBuddyPrefs(signal?: AbortSignal): Promise<{ enabled: boolean; spoilersAllowed: boolean }> {
+  return request<{ enabled: boolean; spoilersAllowed: boolean }>('/api/app/buddy/prefs', { signal });
 }
 
-export async function setBuddyEnabled(enabled: boolean): Promise<{ enabled: boolean }> {
-  return request<{ enabled: boolean }>('/api/app/buddy/prefs', {
+export async function setBuddyEnabled(enabled: boolean): Promise<{ enabled: boolean; spoilersAllowed: boolean }> {
+  return request<{ enabled: boolean; spoilersAllowed: boolean }>('/api/app/buddy/prefs', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
+  });
+}
+
+/** Flip the user's spoiler-guardrail preference; the server enforces it. */
+export async function setBuddySpoilersAllowed(spoilersAllowed: boolean): Promise<{ enabled: boolean; spoilersAllowed: boolean }> {
+  return request<{ enabled: boolean; spoilersAllowed: boolean }>('/api/app/buddy/prefs', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ spoilersAllowed }),
   });
 }
 

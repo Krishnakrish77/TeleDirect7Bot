@@ -95,6 +95,41 @@ async def get_enabled(user_id: int) -> bool:
         return False
 
 
+async def get_spoilers_allowed(user_id: int) -> bool:
+    """Return the user's spoiler-guardrail flag; False (safe) by default."""
+    await _ensure_indexes()
+    db = _get_db()
+    if db is None:
+        return False
+    try:
+        doc = await db["buddy_prefs"].find_one(
+            {"user_id": user_id}, projection={"spoilers_allowed": 1},
+        )
+        return bool(doc and doc.get("spoilers_allowed"))
+    except Exception:
+        logging.exception("buddy_store: get_spoilers_allowed failed uid=%d", user_id)
+        return False
+
+
+async def set_spoilers_allowed(user_id: int, allowed: bool) -> bool:
+    """Persist the spoiler-guardrail flag. False when the store is unavailable."""
+    await _ensure_indexes()
+    db = _get_db()
+    if db is None:
+        return False
+    try:
+        await db["buddy_prefs"].update_one(
+            {"user_id": user_id},
+            {"$set": {"spoilers_allowed": bool(allowed),
+                      "updated_at": datetime.now(timezone.utc)}},
+            upsert=True,
+        )
+        return True
+    except Exception:
+        logging.exception("buddy_store: set_spoilers_allowed failed uid=%d", user_id)
+        return False
+
+
 async def set_enabled(user_id: int, enabled: bool) -> bool:
     """Persist the opt-in flag. Returns False when the store is unavailable."""
     await _ensure_indexes()
