@@ -425,6 +425,12 @@ export function WatchPage({
   const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
   const [audioSeekPreview, setAudioSeekPreview] = useState<number | null>(null);
   const audioDragRef = useRef(false);
+  // Latest preview value, readable synchronously: a single click dispatches
+  // pointerdown/input/pointerup in one task, and React re-renders only after
+  // the whole batch — an onPointerUp reading the `audioSeekPreview` state
+  // would see the pre-click value and skip the seek (the "two clicks to
+  // seek" bug).
+  const audioSeekPreviewRef = useRef<number | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -609,21 +615,29 @@ export function WatchPage({
                   onPointerEnter={(event) => setAudioSeekPreview(previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax))}
                   onPointerDown={(event) => {
                     audioDragRef.current = true;
-                    setAudioSeekPreview(previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax));
+                    const next = previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax);
+                    audioSeekPreviewRef.current = next;
+                    setAudioSeekPreview(next);
                   }}
-                  onPointerMove={(event) => setAudioSeekPreview(previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax))}
+                  onPointerMove={(event) => {
+                    const next = previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax);
+                    audioSeekPreviewRef.current = next;
+                    setAudioSeekPreview(next);
+                  }}
                   onPointerUp={() => {
                     // Commit once per drag, not per pixel.
                     audioDragRef.current = false;
-                    if (audioSeekPreview !== null) seek(audioSeekPreview);
+                    if (audioSeekPreviewRef.current !== null) seek(audioSeekPreviewRef.current);
                   }}
                   onPointerCancel={() => {
                     audioDragRef.current = false;
+                    audioSeekPreviewRef.current = null;
                     setAudioSeekPreview(null);
                   }}
                   onPointerLeave={() => setAudioSeekPreview(null)}
                   onChange={(event) => {
                     const next = Number(event.currentTarget.value);
+                    audioSeekPreviewRef.current = next;
                     setAudioSeekPreview(next);
                     if (!audioDragRef.current) seek(next); // keyboard arrows
                   }}
@@ -883,6 +897,11 @@ function VideoWatchPage({
   const seekPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scrubbingRef = useRef(false);
   const scrubDraggingRef = useRef(false);
+  // Latest preview value, readable synchronously: a single click dispatches
+  // pointerdown/input/pointerup in one task, and React re-renders only after
+  // the whole batch — an onPointerUp reading the `seekPreview` state would
+  // see the pre-click value and skip the seek (the "two clicks to seek" bug).
+  const seekPreviewRef = useRef<number | null>(null);
   const lastStillWatchingActivityRef = useRef<number | null>(null);
   const pendingServerResumeRef = useRef(false);
   const pendingResumeMaxPositionRef = useRef(0);
@@ -963,6 +982,7 @@ function VideoWatchPage({
 
   const clearSeekPreview = useCallback(() => {
     scrubbingRef.current = false;
+    seekPreviewRef.current = null;
     setSeekPreview(null);
     setSeekPreviewFrame('');
   }, []);
@@ -2463,28 +2483,38 @@ function VideoWatchPage({
                 onPointerEnter={(event) => {
                   scrubbingRef.current = true;
                   setSeekPreviewFrame('');
-                  setSeekPreview(previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax));
+                  const next = previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax);
+                  seekPreviewRef.current = next;
+                  setSeekPreview(next);
                 }}
                 onPointerDown={(event) => {
                   scrubbingRef.current = true;
                   scrubDraggingRef.current = true;
                   setSeekPreviewFrame('');
-                  setSeekPreview(previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax));
+                  const next = previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax);
+                  seekPreviewRef.current = next;
+                  setSeekPreview(next);
                 }}
-                onPointerMove={(event) => setSeekPreview(previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax))}
+                onPointerMove={(event) => {
+                  const next = previewTimeAtPointer(event.currentTarget, event.clientX, rangeMax);
+                  seekPreviewRef.current = next;
+                  setSeekPreview(next);
+                }}
                 onPointerUp={() => {
                   // Commit once per drag instead of per pixel — native seeks
                   // per onChange tick spam HLS fragment requests.
                   scrubDraggingRef.current = false;
-                  if (seekPreview !== null) seekVideo(seekPreview);
+                  if (seekPreviewRef.current !== null) seekVideo(seekPreviewRef.current);
                 }}
                 onPointerCancel={() => {
                   scrubDraggingRef.current = false;
+                  seekPreviewRef.current = null;
                   clearSeekPreview();
                 }}
                 onPointerLeave={clearSeekPreview}
                 onChange={(event) => {
                   const next = Number(event.currentTarget.value);
+                  seekPreviewRef.current = next;
                   setSeekPreview(next);
                   if (!scrubDraggingRef.current) seekVideo(next); // keyboard arrows
                 }}

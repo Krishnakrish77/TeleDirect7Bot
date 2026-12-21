@@ -1439,6 +1439,51 @@ describe('WatchPage audio player', () => {
     expect(view.container.querySelector('.audio-seek-preview')).toBeNull();
   });
 
+  it('commits a single click on the audio scrubber even when React batches the pointer events', async () => {
+    // A real click dispatches pointerdown/input/pointerup in one task; React
+    // 19 flushes them as a single render, so an onPointerUp reading the
+    // preview *state* would see the pre-click value and skip the seek
+    // (the two-clicks-to-seek bug). The commit must come from the ref.
+    const track = makeTrack();
+    fetchWatchMock.mockResolvedValue({ mediaKind: 'music', item: track, albumTracks: [track] });
+    const seek = vi.fn();
+    const audio = makeAudio({ track, queue: [track], queueIndex: 0, currentTime: 5, duration: 100 });
+    audio.seek = seek;
+    render(
+      <WatchPage
+        watchKey={track.key}
+        audio={audio}
+        onOpenQueue={vi.fn()}
+        navigate={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole('heading', { name: 'Theme', level: 1 });
+    const position = screen.getByLabelText('Playback position');
+    // act() around all three events keeps them in one batch, like a real click.
+    act(() => {
+      fireEvent.pointerDown(position);
+      fireEvent.change(position, { target: { value: '40' } });
+      fireEvent.pointerUp(position);
+    });
+    expect(seek).toHaveBeenCalledWith(40);
+  });
+
+  it('commits a single click on the video scrubber even when React batches the pointer events', async () => {
+    const view = renderWatchPage();
+    await screen.findByRole('heading', { name: 'Pilot' });
+    const video = document.querySelector('video')!;
+    // Duration drives rangeMax; jsdom needs it stubbed.
+    Object.defineProperty(video, 'duration', { configurable: true, value: 100 });
+    const position = screen.getByLabelText('Playback position');
+    act(() => {
+      fireEvent.pointerDown(position);
+      fireEvent.change(position, { target: { value: '60' } });
+      fireEvent.pointerUp(position);
+    });
+    expect(video.currentTime).toBe(60);
+  });
+
   it('shows the target timestamp when hovering an audio seek bar', async () => {
     const track = makeTrack();
     fetchWatchMock.mockResolvedValue({ mediaKind: 'music', item: track, albumTracks: [track] });
