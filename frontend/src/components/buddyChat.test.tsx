@@ -98,7 +98,6 @@ describe('BuddyChat', () => {
 
     await waitFor(() => expect(setBuddySpoilersAllowed).toHaveBeenCalledWith(true));
     expect(await screen.findByRole('button', { name: 'Turn spoiler protection on' })).toBeTruthy();
-    expect(screen.getByText('Spoilers on')).toBeTruthy();
   });
 
   it('reflects a persisted spoilers-on preference in the banner', async () => {

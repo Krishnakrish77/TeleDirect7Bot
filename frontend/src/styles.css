@@ -7902,6 +7902,7 @@ img {
 }
 
 .buddy-chat {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
@@ -7943,7 +7944,7 @@ img {
 
 .buddy-context-banner {
   margin: 0;
-  padding: 0.55rem 0.75rem;
+  padding: 0.55rem 2.6rem 0.55rem 0.75rem;
   border: 1px solid rgba(249, 115, 22, 0.3);
   border-radius: 10px;
   background: rgba(249, 115, 22, 0.07);
@@ -7952,51 +7953,26 @@ img {
   font-weight: 600;
 }
 
-/* Chat header row: context banner left, spoiler toggle right. */
-.buddy-header-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.buddy-header-row .buddy-context-banner {
-  flex: 1;
-  min-width: 0;
-}
-
-.buddy-header-spacer {
-  flex: 1;
-}
-
-/* Spoiler-guardrail toggle: quiet text button that reads as a state, not a
-   call to action — muted when protection is on, warning tint when off. */
+/* Spoiler-guardrail toggle: icon-only state pin, overlaid top-right of the
+   chat so it costs no layout row. Muted while protection is on, warning
+   tint when the user lifts it. */
 .buddy-spoiler-toggle {
-  gap: 0.3rem;
-  flex: 0 0 auto;
-  padding: 0.3rem 0.55rem;
-  border: 1px solid transparent;
+  position: absolute;
+  top: 0.15rem;
+  right: 0.15rem;
+  z-index: 2;
   color: var(--muted);
-  font-size: 0.75rem;
-  font-weight: 600;
-  white-space: nowrap;
+  opacity: 0.85;
 }
 
-.buddy-spoiler-toggle:hover {
-  color: var(--fg);
+.buddy-spoiler-toggle:hover,
+.buddy-spoiler-toggle:focus-visible {
+  opacity: 1;
 }
 
 .buddy-spoiler-toggle.on {
-  border-color: rgba(249, 115, 22, 0.35);
   color: #fdba74;
-}
-
-.buddy-spoiler-toggle.on:hover {
-  border-color: rgba(249, 115, 22, 0.6);
-}
-
-.buddy-spoiler-toggle svg {
-  width: 13px;
-  height: 13px;
+  opacity: 1;
 }
 
 .buddy-messages {

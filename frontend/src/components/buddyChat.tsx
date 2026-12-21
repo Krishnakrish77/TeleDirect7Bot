@@ -217,22 +217,23 @@ export function BuddyChat({ context }: { context?: BuddyChatContext }) {
 
   const bannerSource: BannerSource | null = serverContext ?? context ?? null;
 
+  // Icon-only state indicator, overlaid on the chat's top-right so it costs
+  // no layout row; the native title is the tooltip.
   const spoilerToggle = (
     <Button
       type="button"
       variant="ghost"
-      size="sm"
+      size="icon-sm"
       className={spoilersAllowed ? 'buddy-spoiler-toggle on' : 'buddy-spoiler-toggle'}
       onClick={toggleSpoilers}
       disabled={spoilersBusy}
       aria-pressed={spoilersAllowed}
       aria-label={spoilersAllowed ? 'Turn spoiler protection on' : 'Turn spoiler protection off'}
       title={spoilersAllowed
-        ? 'Spoiler protection is off — CouchMate will discuss endings and twists freely.'
-        : 'Spoiler protection is on — no endings or twists until you finish.'}
+        ? 'Spoilers on — CouchMate discusses endings and twists freely. Click to restore spoiler protection.'
+        : 'Spoiler-safe — no endings or twists until you finish. Click to allow spoilers.'}
     >
       {spoilersAllowed ? <EyeOffIcon /> : <ShieldIcon />}
-      <span>{spoilersAllowed ? 'Spoilers on' : 'Spoiler-safe'}</span>
     </Button>
   );
 
@@ -255,14 +256,8 @@ export function BuddyChat({ context }: { context?: BuddyChatContext }) {
 
       {(status === 'on' || status === 'loading') && (
         <>
-          {status === 'on' && (
-            <div className="buddy-header-row">
-              {bannerSource
-                ? <p className="buddy-context-banner">{bannerFor(bannerSource, spoilersAllowed)}</p>
-                : <span className="buddy-header-spacer" />}
-              {spoilerToggle}
-            </div>
-          )}
+          {bannerSource && status === 'on' && <p className="buddy-context-banner">{bannerFor(bannerSource, spoilersAllowed)}</p>}
+          {status === 'on' && spoilerToggle}
           <div className="buddy-messages" ref={listRef} role="log" aria-live="polite" aria-label="Buddy conversation">
             {historyLoading && <p className="buddy-note">Loading conversation…</p>}
             {!historyLoading && messages.length === 0 && !sending && status === 'on' && (
