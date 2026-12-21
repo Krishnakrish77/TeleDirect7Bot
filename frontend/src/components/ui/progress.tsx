@@ -11,7 +11,7 @@ function Progress({ value = 0, className, indicatorClassName, ...props }: React.
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={normalized}
-      className={cn('h-1.5 w-full overflow-hidden rounded-full bg-white/10', className)}
+      className={cn('h-1.5 w-full overflow-hidden rounded-full bg-[color-mix(in_srgb,var(--line)_60%,var(--panel))]', className)}
       {...props}
     >
       <div

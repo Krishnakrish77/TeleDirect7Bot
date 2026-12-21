@@ -11,8 +11,8 @@ const buttonVariants = cva(
       variant: {
         default: 'bg-[var(--brand)] text-white shadow-[0_8px_20px_rgba(249,115,22,0.24)] hover:bg-[#ea580c]',
         secondary: 'border border-[var(--line-strong)] bg-[var(--panel)] text-[var(--text)] hover:bg-[var(--panel-strong)]',
-        ghost: 'text-[var(--muted)] hover:bg-white/8 hover:text-[var(--text)]',
-        outline: 'border border-[var(--line)] bg-transparent text-[var(--text)] hover:border-[var(--line-strong)] hover:bg-white/5',
+        ghost: 'text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--brand)_10%,transparent)] hover:text-[var(--text)]',
+        outline: 'border border-[var(--line)] bg-transparent text-[var(--text)] hover:border-[var(--line-strong)] hover:bg-[color-mix(in_srgb,var(--brand)_6%,transparent)]',
         destructive: 'bg-[#e5484d] text-white hover:bg-[#d93d43]'
       },
       size: {

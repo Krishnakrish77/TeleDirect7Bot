@@ -10,7 +10,7 @@ const badgeVariants = cva(
       variant: {
         default: 'border-[color:color-mix(in_srgb,var(--brand)_36%,transparent)] bg-[color:color-mix(in_srgb,var(--brand)_12%,transparent)] text-[#fdba74]',
         success: 'border-[rgba(20,184,166,0.32)] bg-[rgba(20,184,166,0.1)] text-[#99f6e4]',
-        muted: 'border-[var(--line)] bg-white/4 text-[var(--muted)]',
+        muted: 'border-[var(--line)] bg-[color-mix(in_srgb,var(--panel-strong)_60%,transparent)] text-[var(--muted)]',
         destructive: 'border-[rgba(251,113,133,0.34)] bg-[rgba(251,113,133,0.1)] text-[#fda4af]'
       }
     },
