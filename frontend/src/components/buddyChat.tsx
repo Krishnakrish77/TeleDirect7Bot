@@ -217,28 +217,27 @@ export function BuddyChat({ context }: { context?: BuddyChatContext }) {
 
   const bannerSource: BannerSource | null = serverContext ?? context ?? null;
 
+  const spoilerToggle = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className={spoilersAllowed ? 'buddy-spoiler-toggle on' : 'buddy-spoiler-toggle'}
+      onClick={toggleSpoilers}
+      disabled={spoilersBusy}
+      aria-pressed={spoilersAllowed}
+      aria-label={spoilersAllowed ? 'Turn spoiler protection on' : 'Turn spoiler protection off'}
+      title={spoilersAllowed
+        ? 'Spoiler protection is off — CouchMate will discuss endings and twists freely.'
+        : 'Spoiler protection is on — no endings or twists until you finish.'}
+    >
+      {spoilersAllowed ? <EyeOffIcon /> : <ShieldIcon />}
+      <span>{spoilersAllowed ? 'Spoilers on' : 'Spoiler-safe'}</span>
+    </Button>
+  );
+
   return (
     <div className="buddy-chat">
-      {status === 'on' && (
-        <div className={spoilersAllowed ? 'buddy-spoiler-row is-on' : 'buddy-spoiler-row'}>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className={spoilersAllowed ? 'buddy-spoiler-toggle on' : 'buddy-spoiler-toggle'}
-            onClick={toggleSpoilers}
-            disabled={spoilersBusy}
-            aria-pressed={spoilersAllowed}
-            aria-label={spoilersAllowed ? 'Turn spoiler protection on' : 'Turn spoiler protection off'}
-            title={spoilersAllowed
-              ? 'Spoiler protection is off — CouchMate will discuss endings and twists freely.'
-              : 'Spoiler protection is on — no endings or twists until you finish.'}
-          >
-            {spoilersAllowed ? <EyeOffIcon /> : <ShieldIcon />}
-            <span>{spoilersAllowed ? 'Spoilers on' : 'Spoiler-safe'}</span>
-          </Button>
-        </div>
-      )}
       {status === 'signed-out' && <p className="buddy-note">Sign in to chat with CouchMate.</p>}
       {status === 'unavailable' && <p className="buddy-note">CouchMate isn't available on this server right now.</p>}
 
@@ -256,7 +255,14 @@ export function BuddyChat({ context }: { context?: BuddyChatContext }) {
 
       {(status === 'on' || status === 'loading') && (
         <>
-          {bannerSource && status === 'on' && <p className="buddy-context-banner">{bannerFor(bannerSource, spoilersAllowed)}</p>}
+          {status === 'on' && (
+            <div className="buddy-header-row">
+              {bannerSource
+                ? <p className="buddy-context-banner">{bannerFor(bannerSource, spoilersAllowed)}</p>
+                : <span className="buddy-header-spacer" />}
+              {spoilerToggle}
+            </div>
+          )}
           <div className="buddy-messages" ref={listRef} role="log" aria-live="polite" aria-label="Buddy conversation">
             {historyLoading && <p className="buddy-note">Loading conversation…</p>}
             {!historyLoading && messages.length === 0 && !sending && status === 'on' && (

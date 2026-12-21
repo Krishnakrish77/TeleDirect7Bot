@@ -7952,27 +7952,51 @@ img {
   font-weight: 600;
 }
 
-/* Spoiler-guardrail toggle: sits above the banner; "on" flips to the warning tint. */
-.buddy-spoiler-row {
+/* Chat header row: context banner left, spoiler toggle right. */
+.buddy-header-row {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5rem;
 }
 
+.buddy-header-row .buddy-context-banner {
+  flex: 1;
+  min-width: 0;
+}
+
+.buddy-header-spacer {
+  flex: 1;
+}
+
+/* Spoiler-guardrail toggle: quiet text button that reads as a state, not a
+   call to action — muted when protection is on, warning tint when off. */
 .buddy-spoiler-toggle {
-  gap: 0.35rem;
+  gap: 0.3rem;
+  flex: 0 0 auto;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid transparent;
   color: var(--muted);
-  font-weight: 650;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.buddy-spoiler-toggle:hover {
+  color: var(--fg);
 }
 
 .buddy-spoiler-toggle.on {
-  border: 1px solid rgba(249, 115, 22, 0.42);
-  background: rgba(249, 115, 22, 0.16);
+  border-color: rgba(249, 115, 22, 0.35);
   color: #fdba74;
 }
 
+.buddy-spoiler-toggle.on:hover {
+  border-color: rgba(249, 115, 22, 0.6);
+}
+
 .buddy-spoiler-toggle svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
 }
 
 .buddy-messages {
