@@ -18,6 +18,7 @@ from typing import Optional
 from aiohttp import web
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from main.server.spa_routes import _episode_label
 from main.server.tmdb_images import tmdb_image_url
 from main.utils.user_auth import get_user
 from main.utils import ai_rec_store, rec_engine, watchlist_store, cw_store, rec_store, wh_store
@@ -38,8 +39,12 @@ _env.globals["bot_username"] = Var.BOT_USERNAME
 # Allowlist: plain message_id (digits only) or a prefixed group key.
 # Movie keys carry a ``slug::year`` suffix (dedup.movie_key), while
 # series/album keys are plain slugs — the optional year run covers both.
+# episode: ids are "episode:<series slug>:S01E05" (optionally "-E07" for a
+# multi-episode file) — the like/watch identity of ONE episode.
 _VALID_IID = re.compile(
-    r'^(?:(?:movie|series|album):[a-z0-9_-]{1,120}(?:::\d{1,4})?|\d{1,15})$'
+    r'^(?:(?:movie|series|album):[a-z0-9_-]{1,120}(?:::\d{1,4})?'
+    r'|episode:[a-z0-9_-]{1,120}:S\d{1,2}E\d{1,3}(?:-E\d{1,3})?'
+    r'|\d{1,15})$'
 )
 
 
@@ -113,6 +118,32 @@ def _resolve_item(item_id: str) -> Optional[dict]:
                 "poster": _thumb_url(p),
                 "kind": "album",
                 "subtitle": f"{len(tracks)} track{'s' if len(tracks) != 1 else ''}",
+            }
+        if item_id.startswith("episode:"):
+            # "episode:<series_key>:S01E05" — every current variant of that
+            # one episode. Series + label round-trip through _like_id.
+            _, series_key, label = item_id.split(":", 2)
+            episodes = [
+                episode for episode in media_index.episodes_for_series(series_key)
+                if _episode_label(episode) == label
+            ]
+            if not episodes:
+                return None
+            p = max(episodes, key=lambda episode: episode.file_size or 0)
+            title = p.episode_title or p.title or ""
+            series_title = p.series_title or p.title or ""
+            return {
+                "item_id": item_id,
+                "url": f"/watch/{p.secure_hash}{p.message_id}",
+                "title": f"{series_title} — {label}" + (f" ({title})" if title and title != series_title else ""),
+                "year": p.year,
+                "poster": (tmdb_image_url(p.episode_still_path, "w342")
+                           if p.episode_still_path
+                           else (tmdb_image_url(p.poster_path, "w342")
+                                 if p.poster_path else f"/thumb/{p.secure_hash}{p.message_id}.jpg")),
+                "kind": "episode",
+                "subtitle": p.series_title or series_key,
+                "_watch_keys": [_watch_key(episode) for episode in episodes],
             }
         # Individual item
         item = media_index.get_item(int(item_id))

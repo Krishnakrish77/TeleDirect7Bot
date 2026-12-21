@@ -528,7 +528,35 @@ async def _watched_keys_for_user(user: dict | None) -> set[str]:
     for series_key in badge_series:
         for episode in media_index.episodes_for_series(series_key):
             watched_keys.add(f"{episode.secure_hash}{episode.message_id}")
-    return watched_keys
+    return _expand_watched_to_variants(watched_keys)
+
+
+def _expand_watched_to_variants(watched_keys: set[str]) -> set[str]:
+    """Watched is an attribute of the work, not the file.
+
+    Watching any variant of a movie or a series episode marks its siblings
+    watched too — otherwise quality-variant cards and rows of the same
+    title disagree about whether it was seen. Expansion is keyed on the
+    episode label / movie key, so a re-upload (new message id) is covered
+    once its item resolves.
+    """
+    expanded = set(watched_keys)
+    message_ids: set[int] = set()
+    for key in watched_keys:
+        match = _CW_KEY_RE.match(key)
+        if match:
+            message_ids.add(int(match.group(1)))
+    items = [item for mid in message_ids if (item := media_index.get_item(mid)) is not None]
+    for item in items:
+        if item.movie_key:
+            for variant in media_index.variants_for_movie(item.movie_key):
+                expanded.add(f"{variant.secure_hash}{variant.message_id}")
+        elif item.series_key:
+            label = _episode_label(item)
+            for episode in media_index.episodes_for_series(item.series_key):
+                if _episode_label(episode) == label:
+                    expanded.add(f"{episode.secure_hash}{episode.message_id}")
+    return expanded
 
 
 def _watched_movie_keys_for_keys(watched_keys: set[str]) -> set[str]:
@@ -972,6 +1000,8 @@ def _card_from_item(item: HubItem, art_cache: dict | None = None) -> dict:
         **common,
         "type": "track" if is_audio else "item",
         "itemId": str(item.message_id),
+        # Like/watch identity: the work (movie / episode), not this upload.
+        "likeId": _like_id(item),
         "subtitle": subtitle,
         "eyebrow": "Music" if is_audio else "Movie",
         "badge": item.source_type or item.quality or common["durationLabel"],
@@ -1688,6 +1718,23 @@ def _meta_payload(item: HubItem) -> dict:
     }
 
 
+def _like_id(item: HubItem) -> str:
+    """Stable like/watch identity for an upload.
+
+    Likes and watched state describe the WORK, not the file: a movie is one
+    thing regardless of how many quality variants exist, and a series
+    episode is one thing regardless of which upload was played. Variants of
+    the same movie share ``movie_key``; variants of the same episode share
+    ``(series_key, season, episode, episode_end)`` — the episode label
+    encodes exactly that tuple, so it doubles as the episode identity.
+    """
+    if item.movie_key:
+        return f"movie:{item.movie_key}"
+    if item.series_key:
+        return f"episode:{item.series_key}:{_episode_label(item)}"
+    return str(item.message_id)
+
+
 def _episode_label(item: HubItem) -> str:
     if item.season is not None and item.episode is not None:
         end = f"-E{item.episode_end:02d}" if item.episode_end else ""
@@ -1706,6 +1753,7 @@ def _video_choice_payload(item: HubItem, watched_keys: set[str] | None = None) -
         **common,
         "key": key,
         "itemId": str(item.message_id),
+        "likeId": _like_id(item),
         "type": "item",
         "title": item.episode_title or common["title"],
         "subtitle": item.file_name or "",
@@ -2437,6 +2485,8 @@ def _track_payload(item: HubItem) -> dict:
         **common,
         "key": f"{item.secure_hash}{item.message_id}",
         "itemId": str(item.message_id),
+        # Audio has no variant grouping: the track upload is its own identity.
+        "likeId": str(item.message_id),
         "type": "track",
         "title": title,
         "artist": artist,
@@ -2961,6 +3011,7 @@ def _video_watch_payload(
         **common,
         "key": f"{item.secure_hash}{item.message_id}",
         "itemId": str(item.message_id),
+        "likeId": _like_id(item),
         "type": "video",
         "title": title,
         "subtitle": " - ".join(part for part in [

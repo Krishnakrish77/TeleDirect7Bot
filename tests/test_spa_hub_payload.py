@@ -110,6 +110,25 @@ class SpaHubPayloadTest(unittest.TestCase):
 
         self.assertEqual(items, [{**video, "cw_pct": None, "watchStatus": "unwatched"}])
 
+    def test_watchlist_resolves_episode_like_id(self):
+        ep_low = _video_item(201, secure_hash="ep-low", title="Pilot", series_key="dark",
+                             series_title="Dark", season=1, episode=5, quality="480p")
+        ep_hd = _video_item(202, secure_hash="ep-hd", title="Pilot", series_key="dark",
+                            series_title="Dark", season=1, episode=5, quality="1080p")
+        with patch.object(media_index, "episodes_for_series", return_value=[ep_low, ep_hd]):
+            resolved = watchlist_routes._resolve_item("episode:dark:S01E05")
+
+        # Both variants resolve under one entry; the watch keys cover every
+        # uploaded variant of that one episode.
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved["kind"], "episode")
+        self.assertEqual(set(resolved["_watch_keys"]), {"ep-low201", "ep-hd202"})
+        # The allowlist accepts the new format and rejects malformed ones.
+        self.assertTrue(watchlist_routes._is_valid_iid("episode:dark:S01E05"))
+        self.assertTrue(watchlist_routes._is_valid_iid("episode:dark:S01E05-E07"))
+        self.assertFalse(watchlist_routes._is_valid_iid("episode:dark:weird"))
+        self.assertFalse(watchlist_routes._is_valid_iid("episode::S01E05"))
+
     def test_watchlist_derives_current_and_completed_states(self):
         series = {
             "item_id": "series:dark",
@@ -540,6 +559,55 @@ class SpaHubPayloadTest(unittest.TestCase):
         get_item.assert_called_once_with(202)
         self.assertEqual(watched_movie_keys, {"kalki::2024"})
         self.assertTrue(payload["watched"])
+
+    def test_like_id_is_the_work_not_the_variant(self):
+        movie_a = _video_item(105, secure_hash="low", title="Jersey", movie_key="jersey::2019", quality="480p")
+        movie_b = _video_item(107, secure_hash="hd", title="Jersey", movie_key="jersey::2019", quality="720p")
+        ep_low = _video_item(201, secure_hash="ep-low", title="Pilot", series_key="dark",
+                             series_title="Dark", season=1, episode=5, quality="480p")
+        ep_hd = _video_item(202, secure_hash="ep-hd", title="Pilot", series_key="dark",
+                            series_title="Dark", season=1, episode=5, quality="1080p")
+        ep_next = _video_item(203, secure_hash="ep-next", title="Lies", series_key="dark",
+                              series_title="Dark", season=1, episode=6)
+
+        # Both variants of the movie share one like id; both variants of the
+        # episode share theirs; a different episode does not.
+        self.assertEqual(spa_routes._like_id(movie_a), "movie:jersey::2019")
+        self.assertEqual(spa_routes._like_id(movie_b), "movie:jersey::2019")
+        self.assertEqual(spa_routes._like_id(ep_low), "episode:dark:S01E05")
+        self.assertEqual(spa_routes._like_id(ep_hd), "episode:dark:S01E05")
+        self.assertNotEqual(spa_routes._like_id(ep_next), spa_routes._like_id(ep_low))
+
+        # The id rides on every like surface.
+        with patch.object(spa_routes, "get_user", return_value=None):
+            payload = spa_routes._video_watch_payload(SimpleNamespace(), ep_low)
+        self.assertEqual(payload["likeId"], "episode:dark:S01E05")
+        self.assertEqual(_video_choice_payload(ep_hd)["likeId"], "episode:dark:S01E05")
+
+    def test_watched_any_variant_marks_siblings_watched(self):
+        previous = dict(media_index._items)
+        try:
+            movie_a = _video_item(105, secure_hash="low", title="Jersey", movie_key="jersey::2019", quality="480p")
+            movie_b = _video_item(107, secure_hash="hd", title="Jersey", movie_key="jersey::2019", quality="720p")
+            ep_low = _video_item(201, secure_hash="ep-low", title="Pilot", series_key="dark",
+                                 series_title="Dark", season=1, episode=5, quality="480p")
+            ep_hd = _video_item(202, secure_hash="ep-hd", title="Pilot", series_key="dark",
+                                series_title="Dark", season=1, episode=5, quality="1080p")
+            other_ep = _video_item(203, secure_hash="ep-next", title="Lies", series_key="dark",
+                                   series_title="Dark", season=1, episode=6)
+            media_index._items.clear()
+            media_index._items.update({105: movie_a, 107: movie_b, 201: ep_low, 202: ep_hd, 203: other_ep})
+
+            expanded = spa_routes._expand_watched_to_variants({"low105", "ep-low201"})
+
+            # Sibling variants of the same movie and of the same episode are
+            # watched; a different episode of the same series is not.
+            self.assertIn("hd107", expanded)
+            self.assertIn("ep-hd202", expanded)
+            self.assertNotIn("ep-next203", expanded)
+        finally:
+            media_index._items.clear()
+            media_index._items.update(previous)
 
     def test_related_rows_preserve_watched_status(self):
         source = _video_item(message_id=300, secure_hash="source", movie_key="source::2024")

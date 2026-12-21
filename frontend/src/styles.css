@@ -8862,6 +8862,13 @@ img {
   white-space: nowrap;
 }
 
+.video-titlebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
 .video-titlebar h1 {
   margin: 0.25rem 0 0;
   color: #fff;

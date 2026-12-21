@@ -1,6 +1,6 @@
 import { type CSSProperties, DragEvent, MouseEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { attachUserSubtitle, deleteContinueEntry, fetchAudioTracks, fetchContinueMap, fetchSubtitles, fetchWatch, recordWatchHistory, saveContinueEntry, searchUserSubtitles } from '../api';
-import { CaptionsIcon, CheckIcon, ChevronRightIcon, DownloadIcon, FilmIcon, HeartIcon, InfoIcon, ListIcon, ListPlusIcon, MaximizeIcon, MoreVerticalIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SearchIcon, ShareIcon, ShuffleIcon, SkipBackIcon, SkipForwardIcon, VolumeIcon, XIcon } from '../icons';
+import { BookmarkIcon, CaptionsIcon, CheckIcon, ChevronRightIcon, DownloadIcon, FilmIcon, HeartIcon, InfoIcon, ListIcon, ListPlusIcon, MaximizeIcon, MoreVerticalIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SearchIcon, ShareIcon, ShuffleIcon, SkipBackIcon, SkipForwardIcon, VolumeIcon, XIcon } from '../icons';
 import { formatClock, RESTORE_AUDIO_MEDIA_SESSION_EVENT, type AudioPlayerHandle, type PlayerState } from '../hooks/audio';
 import type { AudioTrackOption, SubtitleSearchResult, SubtitleTrack, WatchResponse, WatchTrack, WatchVideo } from '../types';
 import { ErrorPanel, LoadingRows } from './common';
@@ -469,7 +469,17 @@ export function WatchPage({
   }
 
   if (isWatchVideo(data.item)) {
-    return <VideoWatchPage key={data.item.key} video={data.item} serverSyncEnabled={serverSyncEnabled} canDownload={canDownload} navigate={navigate} />;
+    return (
+      <VideoWatchPage
+        key={data.item.key}
+        video={data.item}
+        serverSyncEnabled={serverSyncEnabled}
+        canDownload={canDownload}
+        navigate={navigate}
+        savedIds={savedIds}
+        onToggleSaved={onToggleSaved}
+      />
+    );
   }
 
   if (!isWatchTrack(data.item)) {
@@ -494,6 +504,9 @@ export function WatchPage({
 
   const urlTrack = data.item;
   const queue = data.albumTracks?.length ? data.albumTracks : [urlTrack];
+  // Like identity — the server's likeId names the work (episode/movie); for
+  // audio tracks it's the upload itself.
+  const trackLikeId = urlTrack.likeId ?? urlTrack.itemId;
   // When the queue auto-advances (or the user skips) while this page is open,
   // follow the player's track — the page must reflect what's audible now, not
   // the track in the URL. Fall back to the URL track when the player moved to
@@ -660,12 +673,12 @@ export function WatchPage({
                 {onToggleSaved && (
                   <button
                     type="button"
-                    className={savedIds?.has(track.itemId) ? 'secondary-action saved-action' : 'secondary-action'}
-                    onClick={() => onToggleSaved(track.itemId)}
-                    aria-label={savedIds?.has(track.itemId) ? 'Remove from liked songs' : 'Like this song'}
+                    className={savedIds?.has(trackLikeId) ? 'secondary-action saved-action' : 'secondary-action'}
+                    onClick={() => onToggleSaved(trackLikeId)}
+                    aria-label={savedIds?.has(trackLikeId) ? 'Remove from liked songs' : 'Like this song'}
                   >
-                    <HeartIcon filled={savedIds?.has(track.itemId)} />
-                    <span>{savedIds?.has(track.itemId) ? 'Liked' : 'Like'}</span>
+                    <HeartIcon filled={savedIds?.has(trackLikeId)} />
+                    <span>{savedIds?.has(trackLikeId) ? 'Liked' : 'Like'}</span>
                   </button>
                 )}
                 {canDownload && (
@@ -833,11 +846,15 @@ function VideoWatchPage({
   serverSyncEnabled = false,
   canDownload = true,
   navigate,
+  savedIds,
+  onToggleSaved,
 }: {
   video: WatchVideo;
   serverSyncEnabled?: boolean;
   canDownload?: boolean;
   navigate: (href: string, replace?: boolean) => void;
+  savedIds?: Set<string>;
+  onToggleSaved?: (itemId: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -2257,7 +2274,20 @@ function VideoWatchPage({
           <p className="eyebrow">{video.quality || 'Video'}</p>
           <h1 dir="auto">{video.title}</h1>
           {displaySubtitle && <p>{displaySubtitle}</p>}
-          <RatingControls messageId={video.messageId || video.itemId} />
+          <div className="video-titlebar-actions">
+            <RatingControls messageId={video.messageId || video.itemId} />
+            {onToggleSaved && (
+              <button
+                type="button"
+                className={savedIds?.has(video.likeId ?? video.itemId) ? 'secondary-action saved-action' : 'secondary-action'}
+                onClick={() => onToggleSaved(video.likeId ?? video.itemId)}
+                aria-label={savedIds?.has(video.likeId ?? video.itemId) ? 'Remove from watchlist' : 'Add to watchlist'}
+              >
+                {savedIds?.has(video.likeId ?? video.itemId) ? <CheckIcon /> : <BookmarkIcon />}
+                <span>{savedIds?.has(video.likeId ?? video.itemId) ? 'Saved' : 'Save'}</span>
+              </button>
+            )}
+          </div>
         </div>
       </section>
 

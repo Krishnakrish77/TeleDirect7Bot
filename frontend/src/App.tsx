@@ -261,7 +261,7 @@ function App() {
       requireAuth();
       return;
     }
-    void toggle(card.itemId);
+    void toggle(card.likeId ?? card.itemId);
   }, [requireAuth, toggle, user]);
   const onRemoveFromWatchlistPage = useCallback((card: HubCard) => {
     if (!user) {

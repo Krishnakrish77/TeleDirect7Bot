@@ -446,7 +446,7 @@ function MovieDetail({
           })}
         </div>
       </section>
-      <RelatedRows rows={data.related} saved={saved} onToggleSaved={(card) => onToggleSaved(card.itemId)} />
+      <RelatedRows rows={data.related} saved={saved} onToggleSaved={(card) => onToggleSaved(card.likeId ?? card.itemId)} />
     </main>
   );
 }
@@ -708,7 +708,7 @@ function SeriesDetail({
           ))}
         </div>
       </section>
-      <RelatedRows rows={data.related} saved={saved} onToggleSaved={(card) => onToggleSaved(card.itemId)} />
+      <RelatedRows rows={data.related} saved={saved} onToggleSaved={(card) => onToggleSaved(card.likeId ?? card.itemId)} />
     </main>
   );
 }
@@ -801,7 +801,7 @@ function AlbumDetail({
           <TrackList tracks={data.tracks} queue={data.tracks} player={player} togglePlayback={togglePlayback} addToQueue={addToQueue} onAddToPlaylist={onAddToPlaylist} context="album" />
         </section>
       </div>
-      <RelatedRows rows={data.related} saved={saved} onToggleSaved={(card) => onToggleSaved(card.itemId)} />
+      <RelatedRows rows={data.related} saved={saved} onToggleSaved={(card) => onToggleSaved(card.likeId ?? card.itemId)} />
     </main>
   );
 }
@@ -961,7 +961,7 @@ function ArtistDetail({
           </div>
           <div className="card-row">
             {data.albums.map((card) => (
-              <MediaCard key={card.itemId} card={card} saved={saved.has(card.itemId)} onToggleSaved={(item) => onToggleSaved(item.itemId)} />
+              <MediaCard key={card.itemId} card={card} saved={saved.has(card.likeId ?? card.itemId)} onToggleSaved={(item) => onToggleSaved(item.likeId ?? item.itemId)} />
             ))}
           </div>
         </section>
@@ -1136,7 +1136,7 @@ function RelatedRows({
           </div>
           <div className="card-row">
             {row.items.map((card) => (
-              <MediaCard key={`${card.type}:${card.itemId}`} card={card} saved={saved.has(card.itemId)} onToggleSaved={onToggleSaved} />
+              <MediaCard key={`${card.type}:${card.itemId}`} card={card} saved={saved.has(card.likeId ?? card.itemId)} onToggleSaved={onToggleSaved} />
             ))}
           </div>
         </section>
@@ -1166,7 +1166,7 @@ function CardGridSection({
       </div>
       <div className="media-grid">
         {items.map((card) => (
-          <MediaCard key={`${card.type}:${card.itemId}`} card={card} saved={saved.has(card.itemId)} onToggleSaved={(item) => onToggleSaved(item.itemId)} />
+          <MediaCard key={`${card.type}:${card.itemId}`} card={card} saved={saved.has(card.likeId ?? card.itemId)} onToggleSaved={(item) => onToggleSaved(item.likeId ?? item.itemId)} />
         ))}
       </div>
     </section>

@@ -45,6 +45,8 @@ export interface ExternalRating {
 export interface HubCard {
   type: CardType;
   itemId: string;
+  /** Like/watch identity — the work (movie/episode), not one uploaded variant. */
+  likeId?: string;
   messageId?: number;
   secureHash?: string;
   title: string;
@@ -261,6 +263,7 @@ export interface IptvHealthSweepStatus {
 export interface WatchTrack {
   key: string;
   itemId: string;
+  likeId?: string;
   type: 'track';
   messageId: number;
   secureHash: string;
@@ -367,6 +370,7 @@ export interface VideoChapter {
 export interface WatchVideo {
   key: string;
   itemId: string;
+  likeId?: string;
   messageId?: number;
   secureHash?: string;
   type: 'video';
